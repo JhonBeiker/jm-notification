@@ -53,6 +53,13 @@ cp .env.example .env   # o copia manual en Windows
 | `TELEGRAM_REQUIRE_ACTIVE_SUBSCRIBER` | Solo enviar a suscriptores `/start` (fallback) | `true` |
 | `TELEGRAM_WELCOME_MESSAGE` | Mensaje tras `/start` (fallback) | (ver `.env.example`) |
 | `TELEGRAM_GOODBYE_MESSAGE` | Mensaje tras `/stop` (fallback) | (ver `.env.example`) |
+| `NOTIFICATION_QUEUE_WORKER_ENABLED` | Habilitar worker de cola asíncrona | `true` |
+| `NOTIFICATION_QUEUE_POLL_INTERVAL` | Intervalo de consulta de la cola | `5s` |
+| `NOTIFICATION_QUEUE_BATCH_SIZE` | Máximo de envíos reclamados por ciclo | `20` |
+| `NOTIFICATION_QUEUE_MAX_ATTEMPTS` | Intentos máximos por notificación encolada | `3` |
+| `NOTIFICATION_QUEUE_INITIAL_BACKOFF` | Espera inicial tras un fallo | `30s` |
+| `NOTIFICATION_QUEUE_MAX_BACKOFF` | Tope del backoff exponencial | `15m` |
+| `NOTIFICATION_QUEUE_PROCESSING_TIMEOUT` | Tiempo tras el cual un `PROCESSING` atascado vuelve a `QUEUED` | `5m` |
 
 > **Nota:** `TELEGRAM_BOT_TOKEN` ya no se usa desde `.env`. Los bots se gestionan en **Base de Datos** vía `/api/v1/admin/telegram-bot-accounts`. Las variables `TELEGRAM_*` son fallback global para compatibilidad.
 
@@ -138,6 +145,9 @@ plantillas **sin enviar `companyId`**: se asigna sola la suya.
 | GET/POST/PUT/DELETE | `/api/v1/admin/email-accounts[/{id}]` | SUPER_ADMIN o el ADMIN de la empresa |
 | GET/POST/PUT/DELETE | `/api/v1/admin/email-templates[/{id}]` | SUPER_ADMIN o el ADMIN de la empresa |
 | GET/POST/PUT/DELETE | `/api/v1/admin/telegram-bot-accounts[/{id}]` | SUPER_ADMIN o el ADMIN de la empresa |
+| GET/POST/PUT/DELETE | `/api/v1/admin/whatsapp-devices[/{id}]` | SUPER_ADMIN o el ADMIN de la empresa |
+| GET/POST/DELETE | `/api/v1/admin/api-clients[/{id}]` | SUPER_ADMIN o el ADMIN de la empresa |
+| GET | `/api/v1/admin/notifications[/{id}\|/stats]` | SUPER_ADMIN o el ADMIN de la empresa |
 
 > `isDefault` marca la cuenta o el bot que se usa cuando el envío no trae `clientCode`: es global,
 > así que sólo lo puede marcar un SUPER_ADMIN.
@@ -512,9 +522,40 @@ Los adjuntos se envían como **base64** en el JSON. Canales soportados:
 
 `POST /api/v1/notifications/bulk`
 
+### Envío asíncrono, cola y reintentos
+
+Añade `?async=true` a `POST /api/v1/notifications` o `POST /api/v1/notifications/bulk` para encolar el envío en base de datos en lugar de esperar al proveedor:
+
+- Devuelve `202 Accepted` con `id` y `status: "QUEUED"`.
+- La app cliente puede consultar el estado y los intentos con `GET /api/v1/notifications/{id}` (acotado a la empresa de la API Key).
+- Un worker programado (`NotificationQueueWorker`) procesa la cola con **backoff exponencial** (`initialBackoff * 2^(intento-1)` hasta `maxBackoff`) y recupera automáticamente trabajos atascados en `PROCESSING` si el servicio se reinicia.
+- Los errores de acceso entre empresas (`AccessDeniedException`) fallan sin reintentos; los fallos de proveedor reintentan hasta `maxAttempts` y conservan el payload para reintento manual.
+
 ### Canales
 
 `GET /api/v1/notifications/channels`
+
+### Historial y estadísticas de notificaciones (JWT admin)
+
+Todos los envíos se registran en la tabla `notifications` y pueden consultarse con JWT de administrador (`SUPER_ADMIN` ve todas y puede filtrar con `companyId`; el `ADMIN` de una empresa sólo ve las de la suya).
+
+| Método | Ruta | Qué hace |
+|---|---|---|
+| `GET` | `/api/v1/admin/notifications` | Listado paginado (más recientes primero) con filtros combinables |
+| `GET` | `/api/v1/admin/notifications/{id}` | Detalle de una notificación (`403` si es de otra empresa, `404` si no existe) |
+| `GET` | `/api/v1/admin/notifications/stats` | Totales agregados por estado (`QUEUED`, `PROCESSING`, `SENT`, `FAILED`, `SKIPPED`) y canal (`EMAIL`, `WHATSAPP`, `TELEGRAM`) |
+| `POST` | `/api/v1/admin/notifications/{id}/retry` | Reencola una notificación en estado `FAILED` que conserve su payload (`202`, `403`, `404`, `409`) |
+
+Filtros disponibles en `GET /api/v1/admin/notifications`:
+- `companyId` (sólo `SUPER_ADMIN`)
+- `channel` (`EMAIL`, `WHATSAPP`, `TELEGRAM`)
+- `status` (`SENT`, `FAILED`, `SKIPPED`)
+- `recipient` (búsqueda parcial *case-insensitive*)
+- `clientCode` (coincidencia exacta *case-insensitive*)
+- `from` / `until` (rango ISO-8601 inclusivo, p. ej. `2026-01-01T00:00:00Z`)
+- `page` (default `0`), `size` (default `20`, máximo `100`)
+
+`GET /api/v1/admin/notifications/stats` acepta los filtros opcionales `companyId`, `from` y `until`.
 
 ### Health
 
@@ -524,12 +565,15 @@ Los adjuntos se envían como **base64** en el JSON. Canales soportados:
 
 ```
 com.jmcode.notification
-├── channel/     # Email / WhatsApp / Telegram
-├── config/
-├── domain/
-├── service/
-├── telegram/    # Suscriptores, webhook payload, bot client, bot accounts
-└── web/
+├── channel/     # SPI NotificationChannel y modelo compartido (ChannelType, Request/Result/Status, Attachment)
+├── common/      # Excepciones de dominio y GlobalExceptionHandler / ApiError / PageResponseDto
+├── company/     # Empresas (Company), CompanyScope y CRUD admin
+├── config/      # Propiedades globales, OpenAPI y reporte de arranque
+├── dispatch/    # Envío (NotificationService), historial (NotificationLogService) y controladores
+├── email/       # Cuentas SMTP, plantillas, cifrado AES-GCM y canal Email
+├── security/    # Auth JWT y API Keys, AdminUser, ApiClient y SecurityConfig
+├── telegram/    # Cuentas de bot, suscriptores, webhook, cliente HTTP y canal Telegram
+└── whatsapp/    # Dispositivos GOWA, cliente HTTP, emparejamiento y canal WhatsApp
 ```
 
 Datos locales H2: carpeta `./data/` (consola en `/h2-console`).

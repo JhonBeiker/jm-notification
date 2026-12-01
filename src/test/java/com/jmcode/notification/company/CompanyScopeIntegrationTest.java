@@ -1,7 +1,8 @@
 package com.jmcode.notification.company;
 
+import com.jmcode.notification.company.entity.Company;
 import com.jayway.jsonpath.JsonPath;
-import com.jmcode.notification.security.ApiKeyAuthFilter;
+import com.jmcode.notification.security.filter.ApiKeyAuthFilter;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;

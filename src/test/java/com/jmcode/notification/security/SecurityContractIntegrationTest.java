@@ -1,9 +1,12 @@
 package com.jmcode.notification.security;
 
-import com.jmcode.notification.company.Company;
-import com.jmcode.notification.company.CompanyRepository;
-import com.jmcode.notification.telegram.TelegramBotAccount;
-import com.jmcode.notification.telegram.TelegramBotAccountRepository;
+import com.jmcode.notification.security.filter.ApiKeyAuthFilter;
+import com.jmcode.notification.security.model.Role;
+import com.jmcode.notification.security.service.ApiClientService;
+import com.jmcode.notification.company.entity.Company;
+import com.jmcode.notification.company.repository.CompanyRepository;
+import com.jmcode.notification.telegram.entity.TelegramBotAccount;
+import com.jmcode.notification.telegram.repository.TelegramBotAccountRepository;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
