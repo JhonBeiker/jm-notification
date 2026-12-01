@@ -11,6 +11,8 @@ import java.util.Optional;
 @Repository
 public interface TelegramBotAccountRepository extends JpaRepository<TelegramBotAccount, Long> {
 
+    Optional<TelegramBotAccount> findByClientCodeIgnoreCase(String clientCode);
+
     Optional<TelegramBotAccount> findByClientCodeIgnoreCaseAndActiveTrue(String clientCode);
 
     Optional<TelegramBotAccount> findByIsDefaultTrueAndActiveTrue();

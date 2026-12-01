@@ -10,6 +10,8 @@ import java.util.Optional;
 @Repository
 public interface EmailAccountRepository extends JpaRepository<EmailAccount, Long> {
 
+    Optional<EmailAccount> findByClientCodeIgnoreCase(String clientCode);
+
     Optional<EmailAccount> findByClientCodeIgnoreCaseAndActiveTrue(String clientCode);
 
     Optional<EmailAccount> findByIsDefaultTrueAndActiveTrue();
