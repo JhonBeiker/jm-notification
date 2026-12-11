@@ -32,6 +32,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @TestPropertySource(properties = {
         "notification.email.enabled=true",
         "notification.telegram.enabled=false",
+        "notification.rate-limit.enabled=false",
         "notification.auth.admin-email=super@jmcode.local",
         "notification.auth.admin-password=TestPassword!2026",
         "notification.auth.jwt-secret=company-scope-test-secret-32-chars",

@@ -2,11 +2,13 @@ package com.jmcode.notification.security.config;
 
 import com.jmcode.notification.security.filter.ApiKeyAuthFilter;
 import com.jmcode.notification.security.filter.JwtAuthFilter;
+import com.jmcode.notification.security.filter.RateLimitFilter;
 import com.jmcode.notification.security.model.Role;
 import com.jmcode.notification.security.repository.ApiClientRepository;
 import com.jmcode.notification.security.service.ApiClientService;
 import com.jmcode.notification.security.service.ApiKeyGenerator;
 import com.jmcode.notification.security.service.JwtService;
+import com.jmcode.notification.security.service.RateLimiterService;
 import tools.jackson.databind.ObjectMapper;
 import jakarta.servlet.http.HttpServletResponse;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
@@ -53,6 +55,11 @@ public class SecurityConfig {
         return new ApiKeyAuthFilter(repository, generator, service);
     }
 
+    @Bean
+    RateLimitFilter rateLimitFilter(RateLimiterService rateLimiterService, ObjectMapper objectMapper) {
+        return new RateLimitFilter(rateLimiterService, objectMapper);
+    }
+
     /**
      * Los filtros se registran sólo dentro de la cadena de Spring Security: sin esto el
      * contenedor de servlets los aplicaría además a todas las peticiones.
@@ -68,11 +75,17 @@ public class SecurityConfig {
     }
 
     @Bean
+    FilterRegistrationBean<RateLimitFilter> rateLimitFilterRegistration(RateLimitFilter filter) {
+        return disabledRegistration(filter);
+    }
+
+    @Bean
     @Order(2)
     SecurityFilterChain securityFilterChain(
             HttpSecurity http,
             JwtAuthFilter jwtAuthFilter,
             ApiKeyAuthFilter apiKeyAuthFilter,
+            RateLimitFilter rateLimitFilter,
             ObjectMapper objectMapper
     ) throws Exception {
         http
@@ -106,7 +119,8 @@ public class SecurityConfig {
                                         "Access denied", req.getRequestURI()))
                 )
                 .addFilterBefore(jwtAuthFilter, UsernamePasswordAuthenticationFilter.class)
-                .addFilterBefore(apiKeyAuthFilter, UsernamePasswordAuthenticationFilter.class);
+                .addFilterBefore(apiKeyAuthFilter, UsernamePasswordAuthenticationFilter.class)
+                .addFilterAfter(rateLimitFilter, UsernamePasswordAuthenticationFilter.class);
         return http.build();
     }
 
