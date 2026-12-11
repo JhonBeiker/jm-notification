@@ -27,6 +27,7 @@ import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.ResponseStatus;
@@ -42,6 +43,8 @@ import java.util.Map;
 @RequiredArgsConstructor
 public class NotificationController {
 
+    public static final String IDEMPOTENCY_KEY_HEADER = "Idempotency-Key";
+
     private final NotificationService notificationService;
     private final NotificationQueueService queueService;
     private final NotificationLogService notificationLogService;
@@ -50,10 +53,13 @@ public class NotificationController {
     @ResponseStatus(HttpStatus.ACCEPTED)
     @Operation(summary = "Enviar notificación",
             description = "Envía una notificación por EMAIL, WHATSAPP o TELEGRAM. "
-                    + "Con ?async=true se encola en BD con reintentos automáticos y devuelve el id para consultar estado.")
+                    + "Con ?async=true se encola en BD con reintentos automáticos y devuelve el id para consultar estado. "
+                    + "Admite el header opcional Idempotency-Key (acotado por empresa) para evitar envíos duplicados ante reintentos.")
     @ApiResponses({
             @ApiResponse(responseCode = "202", description = "Notificación aceptada/enviada o encolada"),
-            @ApiResponse(responseCode = "400", description = "Request inválido",
+            @ApiResponse(responseCode = "400", description = "Request o Idempotency-Key inválido",
+                    content = @Content(schema = @Schema(implementation = ApiError.class))),
+            @ApiResponse(responseCode = "409", description = "Ya existe una petición en curso con el mismo Idempotency-Key",
                     content = @Content(schema = @Schema(implementation = ApiError.class))),
             @ApiResponse(responseCode = "502", description = "Fallo del proveedor (sólo en modo síncrono)",
                     content = @Content(schema = @Schema(implementation = NotificationResponseDto.class)))
@@ -61,16 +67,15 @@ public class NotificationController {
     public NotificationResponseDto send(
             @Parameter(description = "Si es true, encola el envío para procesamiento asíncrono con reintentos")
             @RequestParam(defaultValue = "false") boolean async,
+            @Parameter(description = "Clave de idempotencia opcional (máx. 128 caracteres), única por empresa")
+            @RequestHeader(value = IDEMPOTENCY_KEY_HEADER, required = false) String idempotencyKey,
             @Valid @RequestBody NotificationRequestDto request
     ) {
         if (async) {
-            NotificationLog queued = queueService.enqueue(request.toDomain());
-            return NotificationResponseDto.from(
-                    NotificationResult.queued(queued.getChannel(), queued.getRecipient()),
-                    queued.getId()
-            );
+            NotificationLog queued = queueService.enqueue(request.toDomain(), idempotencyKey);
+            return NotificationResponseDto.from(queued);
         }
-        return NotificationResponseDto.from(notificationService.send(request));
+        return NotificationResponseDto.from(notificationService.send(request, idempotencyKey));
     }
 
     @PostMapping("/bulk")

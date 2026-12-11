@@ -78,6 +78,7 @@ notification:
     worker-enabled: ${NOTIFICATION_QUEUE_WORKER_ENABLED:true}
     poll-interval: ${NOTIFICATION_QUEUE_POLL_INTERVAL:5s}
     batch-size: ${NOTIFICATION_QUEUE_BATCH_SIZE:20}
+    delivery-concurrency: ${NOTIFICATION_QUEUE_DELIVERY_CONCURRENCY:4}
     max-attempts: ${NOTIFICATION_QUEUE_MAX_ATTEMPTS:3}
     initial-backoff: ${NOTIFICATION_QUEUE_INITIAL_BACKOFF:30s}
     max-backoff: ${NOTIFICATION_QUEUE_MAX_BACKOFF:15m}

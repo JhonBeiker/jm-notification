@@ -62,6 +62,7 @@ public record NotificationProperties(
             @DefaultValue("true") boolean workerEnabled,
             @DefaultValue("5s") Duration pollInterval,
             @DefaultValue("20") int batchSize,
+            @DefaultValue("4") int deliveryConcurrency,
             @DefaultValue("3") int maxAttempts,
             @DefaultValue("30s") Duration initialBackoff,
             @DefaultValue("15m") Duration maxBackoff,

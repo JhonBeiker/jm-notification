@@ -6,9 +6,11 @@ import com.jmcode.notification.channel.NotificationRequest;
 import com.jmcode.notification.channel.NotificationResult;
 import com.jmcode.notification.channel.NotificationStatus;
 import com.jmcode.notification.common.exception.ChannelNotFoundException;
+import com.jmcode.notification.common.exception.ConflictException;
 import com.jmcode.notification.common.exception.NotificationSendException;
 import com.jmcode.notification.dispatch.dto.BulkNotificationRequestDto;
 import com.jmcode.notification.dispatch.dto.NotificationRequestDto;
+import com.jmcode.notification.dispatch.entity.NotificationLog;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.stereotype.Service;
 
@@ -45,14 +47,65 @@ public class NotificationService {
      * que el cliente reciba 502; {@code SKIPPED} (canal deshabilitado) se devuelve tal cual.
      */
     public NotificationResult send(NotificationRequestDto dto) {
+        return send(dto, null);
+    }
+
+    /**
+     * Envía una notificación soportando {@code Idempotency-Key} opcional. Si ya existe un envío
+     * registrado para la misma empresa y clave, devuelve su resultado sin reenviar al proveedor
+     * (o lanza {@code 409 Conflict} si el envío original sigue en curso).
+     */
+    public NotificationResult send(NotificationRequestDto dto, String rawIdempotencyKey) {
         NotificationChannel channel = resolve(dto.channel());
         NotificationRequest request = dto.toDomain();
-        NotificationResult result = channel.send(request);
-        notificationLogService.record(request, result);
+        String idempotencyKey = NotificationLogService.normalizeIdempotencyKey(rawIdempotencyKey);
+
+        if (idempotencyKey == null) {
+            NotificationResult result = channel.send(request);
+            notificationLogService.record(request, result);
+            if (result.status() == NotificationStatus.FAILED) {
+                throw new NotificationSendException(result);
+            }
+            return result;
+        }
+
+        NotificationLogService.IdempotencyReservation reservation =
+                notificationLogService.reserveIdempotencyKey(request, idempotencyKey);
+        if (!reservation.created()) {
+            return replayExisting(reservation.log());
+        }
+
+        NotificationResult result;
+        try {
+            result = channel.send(request);
+        } catch (RuntimeException ex) {
+            notificationLogService.releaseReserved(reservation.log().getId());
+            throw ex;
+        }
+
+        notificationLogService.completeReserved(reservation.log().getId(), request, result);
         if (result.status() == NotificationStatus.FAILED) {
             throw new NotificationSendException(result);
         }
         return result;
+    }
+
+    private static NotificationResult replayExisting(NotificationLog existing) {
+        if (existing.getStatus() == NotificationStatus.PROCESSING) {
+            throw new ConflictException("A request with this Idempotency-Key is already in progress");
+        }
+        NotificationResult replayed = new NotificationResult(
+                existing.getChannel(),
+                existing.getStatus(),
+                existing.getRecipient(),
+                existing.getProviderMessageId(),
+                existing.getDetail(),
+                existing.getLastAttemptAt() != null ? existing.getLastAttemptAt() : existing.getCreatedAt()
+        );
+        if (existing.getStatus() == NotificationStatus.FAILED) {
+            throw new NotificationSendException(replayed);
+        }
+        return replayed;
     }
 
     /** El envío masivo nunca aborta: cada elemento devuelve su propio estado. */

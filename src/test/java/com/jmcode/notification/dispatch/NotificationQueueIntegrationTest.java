@@ -6,6 +6,7 @@ import com.jmcode.notification.channel.NotificationRequest;
 import com.jmcode.notification.channel.NotificationStatus;
 import com.jmcode.notification.company.entity.Company;
 import com.jmcode.notification.company.repository.CompanyRepository;
+import com.jmcode.notification.dispatch.controller.NotificationController;
 import com.jmcode.notification.dispatch.entity.NotificationLog;
 import com.jmcode.notification.dispatch.repository.NotificationLogRepository;
 import com.jmcode.notification.dispatch.service.NotificationQueueService;
@@ -23,10 +24,18 @@ import org.springframework.test.web.servlet.MockMvc;
 import tools.jackson.databind.ObjectMapper;
 
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.Callable;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
@@ -39,6 +48,8 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
         "notification.telegram.enabled=false",
         "notification.whatsapp.enabled=false",
         "notification.queue.worker-enabled=false",
+        "notification.queue.batch-size=4",
+        "notification.queue.delivery-concurrency=4",
         "notification.queue.max-attempts=3",
         "notification.auth.admin-email=super@queue.local",
         "notification.auth.admin-password=TestPassword!2026",
@@ -191,6 +202,153 @@ class NotificationQueueIntegrationTest {
                 .andExpect(status().isNotFound());
 
         queueService.processPendingBatch();
+    }
+
+    @Test
+    @DisplayName("Múltiples workers concurrentes reclaman lotes disjuntos sin duplicar entregas")
+    void concurrentWorkersClaimDisjointBatchesWithoutDuplicates() throws Exception {
+        int totalJobs = 12;
+        List<Long> jobIds = new ArrayList<>();
+        for (int i = 0; i < totalJobs; i++) {
+            String response = mockMvc.perform(post("/api/v1/notifications?async=true")
+                            .header(ApiKeyAuthFilter.HEADER, apiKeyA)
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("""
+                                    {"channel":"EMAIL","to":"concurrent-%d@example.com","subject":"S","message":"M"}"""
+                                    .formatted(i)))
+                    .andExpect(status().isAccepted())
+                    .andReturn().getResponse().getContentAsString();
+            jobIds.add(((Number) JsonPath.read(response, "$.id")).longValue());
+        }
+
+        int workers = 4;
+        CountDownLatch ready = new CountDownLatch(workers);
+        CountDownLatch start = new CountDownLatch(1);
+        ExecutorService pool = Executors.newFixedThreadPool(workers);
+        try {
+            List<Future<Integer>> futures = new ArrayList<>();
+            for (int w = 0; w < workers; w++) {
+                Callable<Integer> task = () -> {
+                    ready.countDown();
+                    start.await(5, TimeUnit.SECONDS);
+                    int count = 0;
+                    int processed;
+                    while ((processed = queueService.processPendingBatch()) > 0) {
+                        count += processed;
+                    }
+                    return count;
+                };
+                futures.add(pool.submit(task));
+            }
+            ready.await(5, TimeUnit.SECONDS);
+            start.countDown();
+
+            int totalProcessed = 0;
+            for (Future<Integer> f : futures) {
+                totalProcessed += f.get(15, TimeUnit.SECONDS);
+            }
+            assertEquals(totalJobs, totalProcessed);
+        } finally {
+            pool.shutdownNow();
+        }
+
+        List<NotificationLog> logs = notificationLogRepository.findAllById(jobIds);
+        assertEquals(totalJobs, logs.size());
+        for (NotificationLog entry : logs) {
+            assertEquals(NotificationStatus.SKIPPED, entry.getStatus());
+            assertEquals(1, entry.getAttempts(), "Notification id=" + entry.getId() + " was delivered more than once");
+        }
+    }
+
+    @Test
+    @DisplayName("Idempotency-Key deduplica envíos asíncronos dentro de la misma empresa y aísla entre empresas")
+    void idempotencyKeyDeduplicatesAsyncAndIsolatesByCompany() throws Exception {
+        String key = "idem-async-order-42";
+        String payload = """
+                {"channel":"EMAIL","to":"idem@example.com","subject":"Order 42","message":"Confirmado"}""";
+
+        // 1er envío empresa A -> encola
+        String first = mockMvc.perform(post("/api/v1/notifications?async=true")
+                        .header(ApiKeyAuthFilter.HEADER, apiKeyA)
+                        .header(NotificationController.IDEMPOTENCY_KEY_HEADER, key)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(payload))
+                .andExpect(status().isAccepted())
+                .andExpect(jsonPath("$.status").value("QUEUED"))
+                .andReturn().getResponse().getContentAsString();
+        long idA = ((Number) JsonPath.read(first, "$.id")).longValue();
+
+        // Reintento empresa A con misma clave -> devuelve mismo id sin duplicar
+        mockMvc.perform(post("/api/v1/notifications?async=true")
+                        .header(ApiKeyAuthFilter.HEADER, apiKeyA)
+                        .header(NotificationController.IDEMPOTENCY_KEY_HEADER, key)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(payload))
+                .andExpect(status().isAccepted())
+                .andExpect(jsonPath("$.id").value(idA))
+                .andExpect(jsonPath("$.status").value("QUEUED"));
+
+        // Empresa B usa la misma clave -> sin colisión, crea su propio registro
+        String secondCompany = mockMvc.perform(post("/api/v1/notifications?async=true")
+                        .header(ApiKeyAuthFilter.HEADER, apiKeyB)
+                        .header(NotificationController.IDEMPOTENCY_KEY_HEADER, key)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(payload))
+                .andExpect(status().isAccepted())
+                .andExpect(jsonPath("$.status").value("QUEUED"))
+                .andReturn().getResponse().getContentAsString();
+        long idB = ((Number) JsonPath.read(secondCompany, "$.id")).longValue();
+        assertNotEquals(idA, idB);
+
+        // El worker procesa exactamente 2 notificaciones (una de A y otra de B)
+        int processed = queueService.processPendingBatch();
+        assertEquals(2, processed);
+
+        // Reintento posterior de empresa A devuelve el estado ya resuelto sin volver a encolar
+        mockMvc.perform(post("/api/v1/notifications?async=true")
+                        .header(ApiKeyAuthFilter.HEADER, apiKeyA)
+                        .header(NotificationController.IDEMPOTENCY_KEY_HEADER, key)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(payload))
+                .andExpect(status().isAccepted())
+                .andExpect(jsonPath("$.id").value(idA))
+                .andExpect(jsonPath("$.status").value("SKIPPED"));
+    }
+
+    @Test
+    @DisplayName("Idempotency-Key deduplica envíos síncronos y valida longitud máxima")
+    void idempotencyKeyDeduplicatesSyncAndValidatesLength() throws Exception {
+        String key = "idem-sync-invoice-99";
+        String payload = """
+                {"channel":"EMAIL","to":"sync-idem@example.com","subject":"Invoice","message":"Adjunto"}""";
+        long beforeCount = notificationLogRepository.countByCompanyId(companyAId);
+
+        mockMvc.perform(post("/api/v1/notifications")
+                        .header(ApiKeyAuthFilter.HEADER, apiKeyA)
+                        .header(NotificationController.IDEMPOTENCY_KEY_HEADER, key)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(payload))
+                .andExpect(status().isAccepted())
+                .andExpect(jsonPath("$.status").value("SKIPPED"));
+
+        // Reintento síncrono con la misma clave -> no crea un segundo registro
+        mockMvc.perform(post("/api/v1/notifications")
+                        .header(ApiKeyAuthFilter.HEADER, apiKeyA)
+                        .header(NotificationController.IDEMPOTENCY_KEY_HEADER, key)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(payload))
+                .andExpect(status().isAccepted())
+                .andExpect(jsonPath("$.status").value("SKIPPED"));
+
+        assertEquals(beforeCount + 1, notificationLogRepository.countByCompanyId(companyAId));
+
+        // Clave mayor a 128 caracteres -> 400 Bad Request
+        mockMvc.perform(post("/api/v1/notifications")
+                        .header(ApiKeyAuthFilter.HEADER, apiKeyA)
+                        .header(NotificationController.IDEMPOTENCY_KEY_HEADER, "k".repeat(129))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(payload))
+                .andExpect(status().isBadRequest());
     }
 
     private NotificationLog saveFailedLog(Company company, boolean withPayload) {
