@@ -83,3 +83,9 @@ notification:
     initial-backoff: ${NOTIFICATION_QUEUE_INITIAL_BACKOFF:30s}
     max-backoff: ${NOTIFICATION_QUEUE_MAX_BACKOFF:15m}
     processing-timeout: ${NOTIFICATION_QUEUE_PROCESSING_TIMEOUT:5m}
+  rate-limit:
+    enabled: ${NOTIFICATION_RATE_LIMIT_ENABLED:true}
+    api-requests-per-minute: ${NOTIFICATION_RATE_LIMIT_API_RPM:120}
+    api-burst: ${NOTIFICATION_RATE_LIMIT_API_BURST:120}
+    login-attempts-per-minute: ${NOTIFICATION_RATE_LIMIT_LOGIN_RPM:20}
+    login-burst: ${NOTIFICATION_RATE_LIMIT_LOGIN_BURST:20}
