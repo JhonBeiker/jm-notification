@@ -23,6 +23,8 @@ import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
 
@@ -61,7 +63,7 @@ class NotificationQueueServiceTest {
         }).when(txTemplate).executeWithoutResult(any());
 
         NotificationProperties.Queue queue = new NotificationProperties.Queue(
-                true, Duration.ofSeconds(5), 20, 3,
+                true, Duration.ofSeconds(5), 20, 4, 3,
                 Duration.ofSeconds(30), Duration.ofMinutes(2), Duration.ofMinutes(5)
         );
         properties = new NotificationProperties(null, null, null, queue);
@@ -185,6 +187,71 @@ class NotificationQueueServiceTest {
 
         assertEquals(NotificationStatus.QUEUED, stale.getStatus());
         assertNotNull(stale.getNextAttemptAt());
+    }
+
+    @Test
+    void deliversBatchInParallelUpToConfiguredConcurrency() {
+        CountDownLatch parallelStarted = new CountDownLatch(3);
+        AtomicInteger maxInFlight = new AtomicInteger();
+        AtomicInteger currentInFlight = new AtomicInteger();
+
+        NotificationChannel concurrentChannel = new NotificationChannel() {
+            @Override
+            public ChannelType supports() {
+                return ChannelType.EMAIL;
+            }
+
+            @Override
+            public boolean isEnabled() {
+                return true;
+            }
+
+            @Override
+            public NotificationResult send(NotificationRequest request) {
+                int active = currentInFlight.incrementAndGet();
+                maxInFlight.accumulateAndGet(active, Math::max);
+                parallelStarted.countDown();
+                try {
+                    assertTrue(parallelStarted.await(3, TimeUnit.SECONDS),
+                            "Expected at least 3 deliveries to run concurrently");
+                } catch (InterruptedException ex) {
+                    Thread.currentThread().interrupt();
+                } finally {
+                    currentInFlight.decrementAndGet();
+                }
+                return NotificationResult.sent(ChannelType.EMAIL, request.to(), "msg-parallel");
+            }
+        };
+
+        NotificationQueueService service = newService(concurrentChannel);
+        try {
+            NotificationLog e1 = processingEntry(21L, 3);
+            NotificationLog e2 = processingEntry(22L, 3);
+            NotificationLog e3 = processingEntry(23L, 3);
+            e1.setStatus(NotificationStatus.QUEUED);
+            e2.setStatus(NotificationStatus.QUEUED);
+            e3.setStatus(NotificationStatus.QUEUED);
+
+            when(repository.findByStatusAndLastAttemptAtBefore(eq(NotificationStatus.PROCESSING), any()))
+                    .thenReturn(List.of());
+            when(repository.findByStatusAndNextAttemptAtLessThanEqualOrderByNextAttemptAtAscIdAsc(
+                    eq(NotificationStatus.QUEUED), any(), any()))
+                    .thenReturn(List.of(e1, e2, e3));
+            when(repository.findById(21L)).thenReturn(Optional.of(e1));
+            when(repository.findById(22L)).thenReturn(Optional.of(e2));
+            when(repository.findById(23L)).thenReturn(Optional.of(e3));
+            when(repository.save(any())).thenAnswer(inv -> inv.getArgument(0));
+
+            int processed = service.processPendingBatch();
+
+            assertEquals(3, processed);
+            assertTrue(maxInFlight.get() >= 3, "Expected parallel execution, maxInFlight=" + maxInFlight.get());
+            assertEquals(NotificationStatus.SENT, e1.getStatus());
+            assertEquals(NotificationStatus.SENT, e2.getStatus());
+            assertEquals(NotificationStatus.SENT, e3.getStatus());
+        } finally {
+            service.shutdownDeliveryExecutor();
+        }
     }
 
     private NotificationQueueService newService(NotificationChannel channel) {

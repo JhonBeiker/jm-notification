@@ -4,6 +4,7 @@ import com.jmcode.notification.channel.ChannelType;
 import com.jmcode.notification.channel.NotificationRequest;
 import com.jmcode.notification.channel.NotificationResult;
 import com.jmcode.notification.channel.NotificationStatus;
+import com.jmcode.notification.company.entity.Company;
 import com.jmcode.notification.company.service.CompanyScope;
 import com.jmcode.notification.dispatch.dto.NotificationLogFilter;
 import com.jmcode.notification.dispatch.dto.NotificationStatsResponseDto;
@@ -17,6 +18,7 @@ import jakarta.persistence.criteria.CriteriaQuery;
 import jakarta.persistence.criteria.Predicate;
 import jakarta.persistence.criteria.Root;
 import lombok.RequiredArgsConstructor;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
@@ -24,6 +26,7 @@ import org.springframework.data.domain.Sort;
 import org.springframework.data.jpa.domain.Specification;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.util.StringUtils;
 import tools.jackson.databind.ObjectMapper;
 
@@ -33,6 +36,7 @@ import java.util.EnumMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Optional;
 
 @Service
 @RequiredArgsConstructor
@@ -40,6 +44,7 @@ public class NotificationLogService {
 
     public static final int DEFAULT_PAGE_SIZE = 20;
     public static final int MAX_PAGE_SIZE = 100;
+    public static final int MAX_IDEMPOTENCY_KEY_LENGTH = 128;
 
     private static final int MAX_RECIPIENT_LENGTH = 255;
     private static final int MAX_SUBJECT_LENGTH = 255;
@@ -52,6 +57,89 @@ public class NotificationLogService {
     private final CompanyScope companyScope;
     private final EntityManager entityManager;
     private final ObjectMapper objectMapper;
+    private final TransactionTemplate transactionTemplate;
+
+    public static String normalizeIdempotencyKey(String rawKey) {
+        if (!StringUtils.hasText(rawKey)) {
+            return null;
+        }
+        String trimmed = rawKey.trim();
+        if (trimmed.length() > MAX_IDEMPOTENCY_KEY_LENGTH) {
+            throw new IllegalArgumentException(
+                    "Idempotency-Key must not exceed " + MAX_IDEMPOTENCY_KEY_LENGTH + " characters");
+        }
+        return trimmed;
+    }
+
+    /**
+     * Reserva una clave de idempotencia para un envío síncrono insertando una fila en estado
+     * {@code PROCESSING}. Si ya existía una notificación para la misma empresa y clave, la devuelve
+     * con {@code created = false} para evitar un doble envío al proveedor.
+     */
+    public IdempotencyReservation reserveIdempotencyKey(NotificationRequest request, String idempotencyKey) {
+        Company owner = companyScope.resolveOwner(null);
+        Optional<NotificationLog> existing = findByOwnerAndKey(owner, idempotencyKey);
+        if (existing.isPresent()) {
+            return new IdempotencyReservation(existing.get(), false);
+        }
+        try {
+            NotificationLog reserved = transactionTemplate.execute(status -> {
+                Instant now = Instant.now();
+                NotificationLog entry = new NotificationLog();
+                entry.setCompany(owner);
+                entry.setChannel(request.channel());
+                entry.setStatus(NotificationStatus.PROCESSING);
+                entry.setRecipient(truncate(request.to(), MAX_RECIPIENT_LENGTH));
+                entry.setSubject(truncate(request.subject(), MAX_SUBJECT_LENGTH));
+                entry.setClientCode(truncate(request.effectiveClientCode(), MAX_CLIENT_CODE_LENGTH));
+                entry.setTemplateName(truncate(request.templateName(), MAX_TEMPLATE_NAME_LENGTH));
+                entry.setIdempotencyKey(idempotencyKey);
+                entry.setDetail("Processing synchronous delivery");
+                entry.setAttempts(0);
+                entry.setMaxAttempts(1);
+                entry.setLastAttemptAt(now);
+                entry.setCreatedAt(now);
+                return repository.saveAndFlush(entry);
+            });
+            return new IdempotencyReservation(reserved, true);
+        } catch (DataIntegrityViolationException ex) {
+            NotificationLog winner = findByOwnerAndKey(owner, idempotencyKey).orElseThrow(() -> ex);
+            return new IdempotencyReservation(winner, false);
+        }
+    }
+
+    public NotificationLog completeReserved(Long id, NotificationRequest request, NotificationResult result) {
+        return transactionTemplate.execute(status -> {
+            NotificationLog entry = repository.findById(id)
+                    .orElseThrow(() -> new EntityNotFoundException("Notification not found with id=" + id));
+            Instant timestamp = result.timestamp() != null ? result.timestamp() : Instant.now();
+            entry.setStatus(result.status());
+            entry.setRecipient(truncate(result.to(), MAX_RECIPIENT_LENGTH));
+            entry.setProviderMessageId(truncate(result.providerMessageId(), MAX_PROVIDER_MESSAGE_ID_LENGTH));
+            entry.setDetail(truncate(result.detail(), MAX_DETAIL_LENGTH));
+            entry.setAttempts(1);
+            entry.setMaxAttempts(1);
+            entry.setLastAttemptAt(timestamp);
+            if (result.status() == NotificationStatus.FAILED) {
+                entry.setPayloadJson(objectMapper.writeValueAsString(request));
+            }
+            return repository.save(entry);
+        });
+    }
+
+    public void releaseReserved(Long id) {
+        transactionTemplate.executeWithoutResult(status -> repository.deleteById(id));
+    }
+
+    private Optional<NotificationLog> findByOwnerAndKey(Company owner, String idempotencyKey) {
+        if (owner == null) {
+            return repository.findByCompanyIsNullAndIdempotencyKey(idempotencyKey);
+        }
+        return repository.findByCompanyIdAndIdempotencyKey(owner.getId(), idempotencyKey);
+    }
+
+    public record IdempotencyReservation(NotificationLog log, boolean created) {
+    }
 
     @Transactional
     public NotificationLog record(NotificationRequest request, NotificationResult result) {
