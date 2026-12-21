@@ -4,7 +4,10 @@ import com.jmcode.notification.migration.dto.ConflictStrategy;
 import com.jmcode.notification.migration.dto.MigrationExportBundle;
 import com.jmcode.notification.migration.dto.MigrationImportReport;
 import com.jmcode.notification.migration.dto.MigrationScope;
+import com.jmcode.notification.migration.dto.SyncPushReport;
+import com.jmcode.notification.migration.dto.SyncStatusDto;
 import com.jmcode.notification.migration.service.MigrationService;
+import com.jmcode.notification.migration.service.SyncPushService;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.Parameter;
 import io.swagger.v3.oas.annotations.security.SecurityRequirement;
@@ -44,6 +47,7 @@ public class MigrationAdminController {
             .withZone(ZoneOffset.UTC);
 
     private final MigrationService migrationService;
+    private final SyncPushService syncPushService;
 
     @GetMapping(value = "/export", produces = MediaType.APPLICATION_JSON_VALUE)
     @Operation(
@@ -88,5 +92,33 @@ public class MigrationAdminController {
             @RequestParam(defaultValue = "false") boolean dryRun
     ) {
         return migrationService.importData(bundle, include, conflictStrategy, dryRun);
+    }
+
+    @GetMapping(value = "/sync-status", produces = MediaType.APPLICATION_JSON_VALUE)
+    @Operation(
+            summary = "Consultar estado de sincronización saliente",
+            description = "Indica si el push hacia otro entorno está habilitado y configurado (sin exponer tokens).")
+    public SyncStatusDto syncStatus() {
+        return syncPushService.getStatus();
+    }
+
+    @PostMapping(value = "/push", produces = MediaType.APPLICATION_JSON_VALUE)
+    @Operation(
+            summary = "Sincronizar lote de configuración al entorno destino (Stage → Prod)",
+            description = "Exporta las secciones seleccionadas (por defecto `EMAIL_TEMPLATES`) respetando "
+                    + "el ámbito de empresa del usuario y las empuja al entorno configurado en `SYNC_TARGET_URL`.")
+    public SyncPushReport pushToTarget(
+            @Parameter(description = "Secciones a sincronizar; omitido = EMAIL_TEMPLATES")
+            @RequestParam(required = false) Set<MigrationScope> include,
+            @Parameter(description = "Filtrar por ID de empresa (sólo SUPER_ADMIN)")
+            @RequestParam(required = false) Long companyId,
+            @Parameter(description = "Incluir passwords SMTP descifrados y tokens de Telegram (default false)")
+            @RequestParam(defaultValue = "false") boolean includeSecrets,
+            @Parameter(description = "Estrategia ante conflicto en destino: UPSERT (default), SKIP o FAIL")
+            @RequestParam(defaultValue = "UPSERT") ConflictStrategy conflictStrategy,
+            @Parameter(description = "Si es true, valida y simula en destino sin persistir ni actualizar lastSyncedAt")
+            @RequestParam(defaultValue = "false") boolean dryRun
+    ) {
+        return syncPushService.pushMigration(include, companyId, includeSecrets, conflictStrategy, dryRun);
     }
 }

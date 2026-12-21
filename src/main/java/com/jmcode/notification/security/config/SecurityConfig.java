@@ -97,6 +97,9 @@ public class SecurityConfig {
                         // Telegram entrega los updates sin credenciales: la autenticación
                         // real es el secret token que valida el propio controlador.
                         .requestMatchers(HttpMethod.POST, "/api/v1/telegram/webhook").permitAll()
+                        // Sincronización Stage -> Prod: autenticada por header X-Sync-Token
+                        // en SyncInboundController (deshabilitado si SYNC_INBOUND_TOKEN está vacío).
+                        .requestMatchers(HttpMethod.POST, "/api/v1/sync/import").permitAll()
                         .requestMatchers("/api/v1/admin/auth/login").permitAll()
                         // Empresas y usuarios administradores son ámbito global.
                         .requestMatchers("/api/v1/admin/companies/**").hasRole(Role.SUPER_ADMIN.name())
