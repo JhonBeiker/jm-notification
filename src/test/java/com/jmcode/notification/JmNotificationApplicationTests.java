@@ -17,7 +17,7 @@ import org.springframework.test.context.TestPropertySource;
         "notification.auth.jwt-secret=test-jwt-secret-with-at-least-32-chars",
         "notification.email.password-encryption-key=dGVzdC1rZXktMzItYnl0ZXMtZm9yLWFlcy1nY20hISE=",
         "spring.datasource.url=jdbc:h2:mem:jm-notification-test;DB_CLOSE_DELAY=-1",
-        "spring.jpa.hibernate.ddl-auto=create-drop"
+        "spring.jpa.hibernate.ddl-auto=validate"
 })
 class JmNotificationApplicationTests {
 
