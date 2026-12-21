@@ -15,7 +15,8 @@ public record EmailTemplateResponseDto(
         String variables,
         boolean active,
         Instant createdAt,
-        Instant updatedAt
+        Instant updatedAt,
+        Instant lastSyncedAt
 ) {
     public static EmailTemplateResponseDto from(EmailTemplate template) {
         return new EmailTemplateResponseDto(
@@ -29,7 +30,8 @@ public record EmailTemplateResponseDto(
                 template.getVariables(),
                 template.isActive(),
                 template.getCreatedAt(),
-                template.getUpdatedAt()
+                template.getUpdatedAt(),
+                template.getLastSyncedAt()
         );
     }
 }

@@ -62,6 +62,10 @@ public class EmailTemplate {
     @Column(name = "updated_at", nullable = false)
     private Instant updatedAt;
 
+    /** Última sincronización exitosa hacia el entorno destino (Stage → Prod). */
+    @Column(name = "last_synced_at")
+    private Instant lastSyncedAt;
+
     @PrePersist
     void onCreate() {
         Instant now = Instant.now();

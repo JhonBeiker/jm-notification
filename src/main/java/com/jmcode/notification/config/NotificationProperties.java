@@ -10,7 +10,8 @@ public record NotificationProperties(
         @DefaultValue Email email,
         @DefaultValue WhatsApp whatsapp,
         @DefaultValue Telegram telegram,
-        @DefaultValue Queue queue
+        @DefaultValue Queue queue,
+        @DefaultValue Sync sync
 ) {
 
     public record Email(
@@ -68,5 +69,37 @@ public record NotificationProperties(
             @DefaultValue("15m") Duration maxBackoff,
             @DefaultValue("5m") Duration processingTimeout
     ) {
+    }
+
+    /**
+     * Sincronización entre entornos (Stage → Producción).
+     * {@code enabled}, {@code targetUrl} y {@code targetToken} aplican en el emisor (Stage);
+     * {@code inboundToken} aplica en el receptor (Prod).
+     */
+    public record Sync(
+            @DefaultValue("false") boolean enabled,
+            @DefaultValue("") String targetUrl,
+            @DefaultValue("") String targetToken,
+            @DefaultValue("") String inboundToken
+    ) {
+        public boolean isOutboundConfigured() {
+            return targetUrl != null && !targetUrl.isBlank()
+                    && targetToken != null && !targetToken.isBlank();
+        }
+
+        public boolean isInboundConfigured() {
+            return inboundToken != null && !inboundToken.isBlank();
+        }
+
+        public String normalizedTargetUrl() {
+            if (targetUrl == null || targetUrl.isBlank()) {
+                return "";
+            }
+            String trimmed = targetUrl.trim();
+            while (trimmed.endsWith("/")) {
+                trimmed = trimmed.substring(0, trimmed.length() - 1);
+            }
+            return trimmed;
+        }
     }
 }

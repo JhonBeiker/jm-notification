@@ -4,7 +4,11 @@ import com.jmcode.notification.email.entity.EmailTemplate;
 import com.jmcode.notification.email.service.EmailTemplateService;
 import com.jmcode.notification.email.dto.EmailTemplateRequestDto;
 import com.jmcode.notification.email.dto.EmailTemplateResponseDto;
+import com.jmcode.notification.migration.dto.ConflictStrategy;
+import com.jmcode.notification.migration.dto.SyncPushReport;
+import com.jmcode.notification.migration.service.SyncPushService;
 import io.swagger.v3.oas.annotations.Operation;
+import io.swagger.v3.oas.annotations.Parameter;
 import io.swagger.v3.oas.annotations.security.SecurityRequirement;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
@@ -17,6 +21,7 @@ import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
 
@@ -35,6 +40,7 @@ import java.util.List;
 public class EmailTemplateAdminController {
 
     private final EmailTemplateService templateService;
+    private final SyncPushService syncPushService;
 
     @GetMapping
     @Operation(summary = "Listar plantillas")
@@ -68,5 +74,20 @@ public class EmailTemplateAdminController {
     @Operation(summary = "Eliminar plantilla")
     public void delete(@PathVariable Long id) {
         templateService.delete(id);
+    }
+
+    @PostMapping("/{id}/sync")
+    @Operation(
+            summary = "Sincronizar plantilla al entorno destino (Stage → Prod)",
+            description = "Empuja la plantilla al entorno configurado en `SYNC_TARGET_URL`. "
+                    + "Con `dryRun=true` simula en destino sin persistir ni actualizar `lastSyncedAt`.")
+    public SyncPushReport syncToTarget(
+            @PathVariable Long id,
+            @Parameter(description = "Estrategia ante conflicto en destino: UPSERT (default), SKIP o FAIL")
+            @RequestParam(defaultValue = "UPSERT") ConflictStrategy conflictStrategy,
+            @Parameter(description = "Si es true, valida y simula en destino sin aplicar cambios")
+            @RequestParam(defaultValue = "false") boolean dryRun
+    ) {
+        return syncPushService.pushEmailTemplate(id, conflictStrategy, dryRun);
     }
 }

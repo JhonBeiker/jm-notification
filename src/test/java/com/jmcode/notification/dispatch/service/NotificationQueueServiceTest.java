@@ -66,7 +66,7 @@ class NotificationQueueServiceTest {
                 true, Duration.ofSeconds(5), 20, 4, 3,
                 Duration.ofSeconds(30), Duration.ofMinutes(2), Duration.ofMinutes(5)
         );
-        properties = new NotificationProperties(null, null, null, queue);
+        properties = new NotificationProperties(null, null, null, queue, null);
     }
 
     @Test

@@ -77,5 +77,17 @@ public class StartupConfigurationReport implements ApplicationRunner {
         } else {
             log.info("WHATSAPP channel disabled (notification.whatsapp.enabled=false)");
         }
+
+        NotificationProperties.Sync sync = properties.sync();
+        if (sync.enabled()) {
+            if (!sync.isOutboundConfigured()) {
+                log.warn("SYNC outbound enabled (notification.sync.enabled=true) but targetUrl or targetToken is empty");
+            } else {
+                log.info("SYNC outbound enabled -> targetUrl={}", sync.normalizedTargetUrl());
+            }
+        }
+        if (sync.isInboundConfigured()) {
+            log.info("SYNC inbound endpoint enabled at POST /api/v1/sync/import");
+        }
     }
 }
