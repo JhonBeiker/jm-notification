@@ -14,9 +14,11 @@ import com.jmcode.notification.dispatch.entity.NotificationLog;
 import com.jmcode.notification.dispatch.repository.NotificationLogRepository;
 import com.jmcode.notification.security.model.AuthPrincipal;
 import com.jmcode.notification.security.model.Role;
+import jakarta.annotation.PreDestroy;
 import jakarta.persistence.EntityNotFoundException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
@@ -33,6 +35,12 @@ import java.time.Instant;
 import java.util.EnumMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * Cola persistente de notificaciones sobre la tabla {@code notifications} con reintentos
@@ -57,6 +65,8 @@ public class NotificationQueueService {
     private final NotificationProperties properties;
     private final ObjectMapper objectMapper;
     private final TransactionTemplate transactionTemplate;
+    private final ExecutorService deliveryExecutor;
+    private final int deliveryConcurrency;
 
     public NotificationQueueService(
             List<NotificationChannel> channelList,
@@ -76,29 +86,89 @@ public class NotificationQueueService {
         this.properties = properties;
         this.objectMapper = objectMapper;
         this.transactionTemplate = transactionTemplate;
+        this.deliveryConcurrency = Math.max(1, properties.queue().deliveryConcurrency());
+        this.deliveryExecutor = this.deliveryConcurrency > 1 ? createDeliveryExecutor(this.deliveryConcurrency) : null;
+    }
+
+    private static ExecutorService createDeliveryExecutor(int concurrency) {
+        AtomicInteger threadIndex = new AtomicInteger(1);
+        return Executors.newFixedThreadPool(concurrency, runnable -> {
+            Thread thread = new Thread(runnable, "notification-delivery-" + threadIndex.getAndIncrement());
+            thread.setDaemon(true);
+            return thread;
+        });
+    }
+
+    @PreDestroy
+    void shutdownDeliveryExecutor() {
+        if (deliveryExecutor == null) {
+            return;
+        }
+        deliveryExecutor.shutdown();
+        try {
+            if (!deliveryExecutor.awaitTermination(30, TimeUnit.SECONDS)) {
+                deliveryExecutor.shutdownNow();
+            }
+        } catch (InterruptedException ex) {
+            deliveryExecutor.shutdownNow();
+            Thread.currentThread().interrupt();
+        }
     }
 
     /** Encola una notificación para envío asíncrono con el límite de reintentos configurado. */
-    @Transactional
     public NotificationLog enqueue(NotificationRequest request) {
-        resolveChannel(request.channel());
-        Instant now = Instant.now();
+        return enqueue(request, null);
+    }
 
-        NotificationLog entry = new NotificationLog();
-        entry.setCompany(companyScope.resolveOwner(null));
-        entry.setChannel(request.channel());
-        entry.setStatus(NotificationStatus.QUEUED);
-        entry.setRecipient(truncate(request.to(), MAX_RECIPIENT_LENGTH));
-        entry.setSubject(truncate(request.subject(), MAX_SUBJECT_LENGTH));
-        entry.setClientCode(truncate(request.effectiveClientCode(), MAX_CLIENT_CODE_LENGTH));
-        entry.setTemplateName(truncate(request.templateName(), MAX_TEMPLATE_NAME_LENGTH));
-        entry.setDetail("Queued for delivery");
-        entry.setPayloadJson(serializePayload(request));
-        entry.setAttempts(0);
-        entry.setMaxAttempts(Math.max(1, properties.queue().maxAttempts()));
-        entry.setNextAttemptAt(now);
-        entry.setCreatedAt(now);
-        return repository.save(entry);
+    /**
+     * Encola una notificación para envío asíncrono. Si se indica {@code idempotencyKey} y ya existe
+     * una notificación para la misma empresa y clave, devuelve la existente sin crear duplicados.
+     */
+    public NotificationLog enqueue(NotificationRequest request, String rawIdempotencyKey) {
+        resolveChannel(request.channel());
+        String idempotencyKey = NotificationLogService.normalizeIdempotencyKey(rawIdempotencyKey);
+        Company owner = companyScope.resolveOwner(null);
+
+        if (idempotencyKey != null) {
+            Optional<NotificationLog> existing = findByOwnerAndIdempotencyKey(owner, idempotencyKey);
+            if (existing.isPresent()) {
+                return existing.get();
+            }
+        }
+
+        try {
+            return transactionTemplate.execute(status -> {
+                Instant now = Instant.now();
+                NotificationLog entry = new NotificationLog();
+                entry.setCompany(owner);
+                entry.setChannel(request.channel());
+                entry.setStatus(NotificationStatus.QUEUED);
+                entry.setRecipient(truncate(request.to(), MAX_RECIPIENT_LENGTH));
+                entry.setSubject(truncate(request.subject(), MAX_SUBJECT_LENGTH));
+                entry.setClientCode(truncate(request.effectiveClientCode(), MAX_CLIENT_CODE_LENGTH));
+                entry.setTemplateName(truncate(request.templateName(), MAX_TEMPLATE_NAME_LENGTH));
+                entry.setIdempotencyKey(idempotencyKey);
+                entry.setDetail("Queued for delivery");
+                entry.setPayloadJson(serializePayload(request));
+                entry.setAttempts(0);
+                entry.setMaxAttempts(Math.max(1, properties.queue().maxAttempts()));
+                entry.setNextAttemptAt(now);
+                entry.setCreatedAt(now);
+                return repository.saveAndFlush(entry);
+            });
+        } catch (DataIntegrityViolationException ex) {
+            if (idempotencyKey != null) {
+                return findByOwnerAndIdempotencyKey(owner, idempotencyKey).orElseThrow(() -> ex);
+            }
+            throw ex;
+        }
+    }
+
+    private Optional<NotificationLog> findByOwnerAndIdempotencyKey(Company owner, String idempotencyKey) {
+        if (owner == null) {
+            return repository.findByCompanyIsNullAndIdempotencyKey(idempotencyKey);
+        }
+        return repository.findByCompanyIdAndIdempotencyKey(owner.getId(), idempotencyKey);
     }
 
     /**
@@ -127,14 +197,25 @@ public class NotificationQueueService {
 
     /**
      * Recupera trabajos atascados en {@code PROCESSING}, reclama hasta {@code batchSize}
-     * notificaciones vencidas y las entrega. Devuelve cuántas se procesaron.
+     * notificaciones vencidas usando {@code FOR UPDATE SKIP LOCKED} y las entrega en paralelo
+     * (hasta {@code deliveryConcurrency} hilos). Devuelve cuántas se procesaron.
      */
     public int processPendingBatch() {
         recoverStaleProcessing();
         List<Long> claimedIds = claimDueJobs();
-        for (Long id : claimedIds) {
-            deliver(id);
+        if (claimedIds.isEmpty()) {
+            return 0;
         }
+        if (deliveryExecutor == null || claimedIds.size() == 1) {
+            for (Long id : claimedIds) {
+                deliver(id);
+            }
+            return claimedIds.size();
+        }
+        List<CompletableFuture<Void>> futures = claimedIds.stream()
+                .map(id -> CompletableFuture.runAsync(() -> deliver(id), deliveryExecutor))
+                .toList();
+        CompletableFuture.allOf(futures.toArray(CompletableFuture[]::new)).join();
         return claimedIds.size();
     }
 

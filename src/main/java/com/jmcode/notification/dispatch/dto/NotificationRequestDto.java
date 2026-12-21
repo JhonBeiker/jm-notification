@@ -34,16 +34,17 @@ public record NotificationRequestDto(
         @Schema(description = "Cuenta a usar. Si se omite se usa la marcada por defecto")
         String clientCode,
 
-        Map<String, String> metadata,
+        @Size(max = 50, message = "metadata must not exceed 50 entries")
+        Map<@Size(max = 64) String, @Size(max = 1024) String> metadata,
 
         @Size(max = 128)
         String templateName,
 
-        Map<String, String> variables,
+        @Size(max = 100, message = "variables must not exceed 100 entries")
+        Map<@Size(max = 64) String, @Size(max = 10_000) String> variables,
 
-        @Valid
         @Size(max = 10, message = "at most 10 attachments are allowed")
-        List<Attachment> attachments
+        List<@Valid Attachment> attachments
 ) {
 
     public NotificationRequest toDomain() {

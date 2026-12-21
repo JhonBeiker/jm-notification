@@ -14,12 +14,16 @@ spring:
     password: ${DB_PASSWORD}
   jpa:
     hibernate:
-      ddl-auto: ${JPA_DDL_AUTO:update}
+      ddl-auto: ${JPA_DDL_AUTO:validate}
     open-in-view: false
     properties:
       hibernate:
         jdbc:
           time_zone: UTC
+  flyway:
+    enabled: ${FLYWAY_ENABLED:true}
+    baseline-on-migrate: ${FLYWAY_BASELINE_ON_MIGRATE:true}
+    baseline-version: 1
   h2:
     console:
       enabled: ${H2_CONSOLE_ENABLED:false}
@@ -78,7 +82,19 @@ notification:
     worker-enabled: ${NOTIFICATION_QUEUE_WORKER_ENABLED:true}
     poll-interval: ${NOTIFICATION_QUEUE_POLL_INTERVAL:5s}
     batch-size: ${NOTIFICATION_QUEUE_BATCH_SIZE:20}
+    delivery-concurrency: ${NOTIFICATION_QUEUE_DELIVERY_CONCURRENCY:4}
     max-attempts: ${NOTIFICATION_QUEUE_MAX_ATTEMPTS:3}
     initial-backoff: ${NOTIFICATION_QUEUE_INITIAL_BACKOFF:30s}
     max-backoff: ${NOTIFICATION_QUEUE_MAX_BACKOFF:15m}
     processing-timeout: ${NOTIFICATION_QUEUE_PROCESSING_TIMEOUT:5m}
+  rate-limit:
+    enabled: ${NOTIFICATION_RATE_LIMIT_ENABLED:true}
+    api-requests-per-minute: ${NOTIFICATION_RATE_LIMIT_API_RPM:120}
+    api-burst: ${NOTIFICATION_RATE_LIMIT_API_BURST:120}
+    login-attempts-per-minute: ${NOTIFICATION_RATE_LIMIT_LOGIN_RPM:20}
+    login-burst: ${NOTIFICATION_RATE_LIMIT_LOGIN_BURST:20}
+  sync:
+    enabled: ${NOTIFICATION_SYNC_ENABLED:false}
+    target-url: ${SYNC_TARGET_URL:}
+    target-token: ${SYNC_TARGET_TOKEN:}
+    inbound-token: ${SYNC_INBOUND_TOKEN:}

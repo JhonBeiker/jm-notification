@@ -16,6 +16,8 @@ import jakarta.persistence.JoinColumn;
 import jakarta.persistence.ManyToOne;
 import jakarta.persistence.PrePersist;
 import jakarta.persistence.Table;
+import jakarta.persistence.UniqueConstraint;
+import jakarta.persistence.Version;
 import lombok.Getter;
 import lombok.NoArgsConstructor;
 import lombok.Setter;
@@ -26,6 +28,9 @@ import java.time.Instant;
 @Entity
 @Table(
         name = "notifications",
+        uniqueConstraints = {
+                @UniqueConstraint(name = "uk_notification_company_idempotency_key", columnNames = {"company_id", "idempotency_key"})
+        },
         indexes = {
                 @Index(name = "idx_notification_company", columnList = "company_id"),
                 @Index(name = "idx_notification_created_at", columnList = "created_at"),
@@ -72,6 +77,9 @@ public class NotificationLog {
     @Column(name = "template_name", length = 128)
     private String templateName;
 
+    @Column(name = "idempotency_key", length = 128)
+    private String idempotencyKey;
+
     @Column(name = "provider_message_id", length = 255)
     private String providerMessageId;
 
@@ -101,6 +109,11 @@ public class NotificationLog {
 
     @Column(name = "created_at", nullable = false)
     private Instant createdAt;
+
+    @Version
+    @Column(name = "version")
+    @ColumnDefault("0")
+    private Long version = 0L;
 
     @PrePersist
     void onCreate() {
