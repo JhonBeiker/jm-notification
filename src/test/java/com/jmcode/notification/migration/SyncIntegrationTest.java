@@ -51,7 +51,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
         "notification.sync.target-token=stage-to-prod-secret",
         "notification.sync.inbound-token=prod-inbound-secret",
         "spring.datasource.url=jdbc:h2:mem:jm-notification-sync;DB_CLOSE_DELAY=-1",
-        "spring.jpa.hibernate.ddl-auto=create-drop"
+        "spring.jpa.hibernate.ddl-auto=validate"
 })
 class SyncIntegrationTest {
 
