@@ -1,5 +1,10 @@
 package com.jmcode.notification.security.config;
 
+import com.jmcode.notification.config.NotificationProperties;
+import com.jmcode.notification.mcp.repository.McpApiKeyRepository;
+import com.jmcode.notification.mcp.security.McpAuthFilter;
+import com.jmcode.notification.mcp.service.McpApiKeyService;
+import com.jmcode.notification.mcp.service.McpKeyGenerator;
 import com.jmcode.notification.security.filter.ApiKeyAuthFilter;
 import com.jmcode.notification.security.filter.JwtAuthFilter;
 import com.jmcode.notification.security.filter.RateLimitFilter;
@@ -56,8 +61,17 @@ public class SecurityConfig {
     }
 
     @Bean
-    RateLimitFilter rateLimitFilter(RateLimiterService rateLimiterService, ObjectMapper objectMapper) {
-        return new RateLimitFilter(rateLimiterService, objectMapper);
+    McpAuthFilter mcpAuthFilter(McpApiKeyRepository repository, McpKeyGenerator generator, McpApiKeyService service) {
+        return new McpAuthFilter(repository, generator, service);
+    }
+
+    @Bean
+    RateLimitFilter rateLimitFilter(
+            RateLimiterService rateLimiterService,
+            NotificationProperties properties,
+            ObjectMapper objectMapper
+    ) {
+        return new RateLimitFilter(rateLimiterService, properties, objectMapper);
     }
 
     /**
@@ -75,6 +89,11 @@ public class SecurityConfig {
     }
 
     @Bean
+    FilterRegistrationBean<McpAuthFilter> mcpAuthFilterRegistration(McpAuthFilter filter) {
+        return disabledRegistration(filter);
+    }
+
+    @Bean
     FilterRegistrationBean<RateLimitFilter> rateLimitFilterRegistration(RateLimitFilter filter) {
         return disabledRegistration(filter);
     }
@@ -85,6 +104,7 @@ public class SecurityConfig {
             HttpSecurity http,
             JwtAuthFilter jwtAuthFilter,
             ApiKeyAuthFilter apiKeyAuthFilter,
+            McpAuthFilter mcpAuthFilter,
             RateLimitFilter rateLimitFilter,
             ObjectMapper objectMapper
     ) throws Exception {
@@ -108,6 +128,7 @@ public class SecurityConfig {
                         // cada servicio filtra por la empresa del token (ver CompanyScope).
                         .requestMatchers("/api/v1/admin/**").hasAnyRole(Role.SUPER_ADMIN.name(), Role.ADMIN.name())
                         .requestMatchers("/api/v1/notifications/**").hasRole("API_CLIENT")
+                        .requestMatchers("/mcp", "/mcp/**").hasRole("MCP_CLIENT")
                         .requestMatchers("/api/v1/telegram/**")
                             .hasAnyRole(Role.SUPER_ADMIN.name(), Role.ADMIN.name())
                         // Antes esto era permitAll(): cualquier endpoint nuevo nacía público.
@@ -123,6 +144,7 @@ public class SecurityConfig {
                 )
                 .addFilterBefore(jwtAuthFilter, UsernamePasswordAuthenticationFilter.class)
                 .addFilterBefore(apiKeyAuthFilter, UsernamePasswordAuthenticationFilter.class)
+                .addFilterBefore(mcpAuthFilter, UsernamePasswordAuthenticationFilter.class)
                 .addFilterAfter(rateLimitFilter, UsernamePasswordAuthenticationFilter.class);
         return http.build();
     }

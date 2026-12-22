@@ -98,3 +98,7 @@ notification:
     target-url: ${SYNC_TARGET_URL:}
     target-token: ${SYNC_TARGET_TOKEN:}
     inbound-token: ${SYNC_INBOUND_TOKEN:}
+  mcp:
+    enabled: ${NOTIFICATION_MCP_ENABLED:true}
+    requests-per-minute: ${NOTIFICATION_MCP_RPM:120}
+    burst: ${NOTIFICATION_MCP_BURST:120}

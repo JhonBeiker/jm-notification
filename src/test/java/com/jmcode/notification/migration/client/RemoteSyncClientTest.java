@@ -128,7 +128,8 @@ class RemoteSyncClientTest {
     private static NotificationProperties props(boolean enabled, String targetUrl, String targetToken) {
         return new NotificationProperties(
                 null, null, null, null,
-                new NotificationProperties.Sync(enabled, targetUrl, targetToken, ""));
+                new NotificationProperties.Sync(enabled, targetUrl, targetToken, ""),
+                null);
     }
 
     private static MigrationExportBundle sampleBundle() {

@@ -1,6 +1,8 @@
 package com.jmcode.notification.security.filter;
 
 import com.jmcode.notification.common.web.ApiError;
+import com.jmcode.notification.config.NotificationProperties;
+import com.jmcode.notification.mcp.model.McpPrincipal;
 import com.jmcode.notification.security.entity.ApiClient;
 import com.jmcode.notification.security.service.RateLimiterService;
 import jakarta.servlet.FilterChain;
@@ -33,12 +35,15 @@ public class RateLimitFilter extends OncePerRequestFilter {
     public static final String RATE_LIMIT_REMAINING_HEADER = "X-RateLimit-Remaining";
     private static final String LOGIN_PATH = "/api/v1/admin/auth/login";
     private static final String NOTIFICATIONS_PREFIX = "/api/v1/notifications";
+    private static final String MCP_PREFIX = "/mcp";
 
     private final RateLimiterService rateLimiter;
+    private final NotificationProperties properties;
     private final ObjectMapper objectMapper;
 
-    public RateLimitFilter(RateLimiterService rateLimiter, ObjectMapper objectMapper) {
+    public RateLimitFilter(RateLimiterService rateLimiter, NotificationProperties properties, ObjectMapper objectMapper) {
         this.rateLimiter = rateLimiter;
+        this.properties = properties;
         this.objectMapper = objectMapper;
     }
 
@@ -59,6 +64,12 @@ public class RateLimitFilter extends OncePerRequestFilter {
             String apiKeyBucket = resolveApiClientBucket();
             if (apiKeyBucket != null) {
                 decision = rateLimiter.tryConsumeApi(apiKeyBucket);
+            }
+        } else if (path.equals(MCP_PREFIX) || path.startsWith(MCP_PREFIX + "/")) {
+            String mcpBucket = resolveMcpBucket();
+            if (mcpBucket != null) {
+                NotificationProperties.Mcp mcp = properties.mcp();
+                decision = rateLimiter.tryConsumeMcp(mcpBucket, mcp.burst(), mcp.requestsPerMinute());
             }
         }
 
@@ -84,6 +95,17 @@ public class RateLimitFilter extends OncePerRequestFilter {
             return "company:" + client.getCompany().getId();
         }
         return "client:" + client.getId();
+    }
+
+    private String resolveMcpBucket() {
+        Authentication auth = SecurityContextHolder.getContext().getAuthentication();
+        if (auth == null || !(auth.getPrincipal() instanceof McpPrincipal mcp)) {
+            return null;
+        }
+        if (mcp.companyId() != null) {
+            return "company:" + mcp.companyId();
+        }
+        return "key:" + mcp.keyId();
     }
 
     private static String resolveClientIp(HttpServletRequest request) {
