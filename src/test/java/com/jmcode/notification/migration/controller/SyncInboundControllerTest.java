@@ -21,7 +21,8 @@ class SyncInboundControllerTest {
         MigrationService migrationService = mock(MigrationService.class);
         NotificationProperties props = new NotificationProperties(
                 null, null, null, null,
-                new NotificationProperties.Sync(false, "", "", ""));
+                new NotificationProperties.Sync(false, "", "", ""),
+                null);
         SyncInboundController controller = new SyncInboundController(props, migrationService);
 
         MigrationExportBundle bundle = new MigrationExportBundle(
@@ -37,7 +38,8 @@ class SyncInboundControllerTest {
         MigrationService migrationService = mock(MigrationService.class);
         NotificationProperties props = new NotificationProperties(
                 null, null, null, null,
-                new NotificationProperties.Sync(false, "", "", "expected-token"));
+                new NotificationProperties.Sync(false, "", "", "expected-token"),
+                null);
         SyncInboundController controller = new SyncInboundController(props, migrationService);
 
         MigrationExportBundle bundle = new MigrationExportBundle(

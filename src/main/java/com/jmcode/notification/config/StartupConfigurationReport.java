@@ -1,6 +1,7 @@
 package com.jmcode.notification.config;
 
 import com.jmcode.notification.email.repository.EmailAccountRepository;
+import com.jmcode.notification.mcp.repository.McpApiKeyRepository;
 import com.jmcode.notification.security.repository.ApiClientRepository;
 import com.jmcode.notification.telegram.repository.TelegramBotAccountRepository;
 import com.jmcode.notification.whatsapp.repository.WhatsAppDeviceRepository;
@@ -30,6 +31,7 @@ public class StartupConfigurationReport implements ApplicationRunner {
     private final TelegramBotAccountRepository telegramBotAccountRepository;
     private final WhatsAppDeviceRepository whatsAppDeviceRepository;
     private final ApiClientRepository apiClientRepository;
+    private final McpApiKeyRepository mcpApiKeyRepository;
 
     @Override
     public void run(ApplicationArguments args) {
@@ -88,6 +90,13 @@ public class StartupConfigurationReport implements ApplicationRunner {
         }
         if (sync.isInboundConfigured()) {
             log.info("SYNC inbound endpoint enabled at POST /api/v1/sync/import");
+        }
+
+        if (properties.mcp().enabled()) {
+            long mcpKeys = mcpApiKeyRepository.countByActiveTrue();
+            log.info("MCP server enabled at POST /mcp with {} active MCP API key(s)", mcpKeys);
+        } else {
+            log.info("MCP server disabled (notification.mcp.enabled=false)");
         }
     }
 }

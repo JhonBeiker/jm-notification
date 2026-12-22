@@ -11,7 +11,8 @@ public record NotificationProperties(
         @DefaultValue WhatsApp whatsapp,
         @DefaultValue Telegram telegram,
         @DefaultValue Queue queue,
-        @DefaultValue Sync sync
+        @DefaultValue Sync sync,
+        @DefaultValue Mcp mcp
 ) {
 
     public record Email(
@@ -101,5 +102,15 @@ public record NotificationProperties(
             }
             return trimmed;
         }
+    }
+
+    /**
+     * Servidor MCP (Model Context Protocol) sobre Streamable HTTP en {@code /mcp}.
+     */
+    public record Mcp(
+            @DefaultValue("true") boolean enabled,
+            @DefaultValue("120") int requestsPerMinute,
+            @DefaultValue("120") int burst
+    ) {
     }
 }
