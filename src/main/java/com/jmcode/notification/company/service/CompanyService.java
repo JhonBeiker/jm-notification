@@ -6,6 +6,7 @@ import com.jmcode.notification.common.exception.ConflictException;
 import com.jmcode.notification.dispatch.repository.NotificationLogRepository;
 import com.jmcode.notification.email.repository.EmailAccountRepository;
 import com.jmcode.notification.email.repository.EmailTemplateRepository;
+import com.jmcode.notification.mcp.repository.McpApiKeyRepository;
 import com.jmcode.notification.security.repository.AdminUserRepository;
 import com.jmcode.notification.security.repository.ApiClientRepository;
 import com.jmcode.notification.telegram.repository.TelegramBotAccountRepository;
@@ -29,6 +30,7 @@ public class CompanyService {
     private final TelegramBotAccountRepository telegramBotAccountRepository;
     private final WhatsAppDeviceRepository whatsAppDeviceRepository;
     private final NotificationLogRepository notificationLogRepository;
+    private final McpApiKeyRepository mcpApiKeyRepository;
 
     @Transactional(readOnly = true)
     public List<Company> listAll() {
@@ -72,13 +74,14 @@ public class CompanyService {
         long bots = telegramBotAccountRepository.countByCompanyId(id);
         long whatsAppDevices = whatsAppDeviceRepository.countByCompanyId(id);
         long apiClients = apiClientRepository.countByCompanyId(id);
+        long mcpKeys = mcpApiKeyRepository.countByCompanyId(id);
         long notifications = notificationLogRepository.countByCompanyId(id);
-        if (users + emailAccounts + templates + bots + whatsAppDevices + apiClients + notifications > 0) {
+        if (users + emailAccounts + templates + bots + whatsAppDevices + apiClients + mcpKeys + notifications > 0) {
             throw new ConflictException(("Company '%s' still has %d admin user(s), %d email account(s), "
                     + "%d email template(s), %d telegram bot account(s), %d whatsapp device(s), "
-                    + "%d api client(s) and %d notification(s). Delete them first or deactivate the company.")
+                    + "%d api client(s), %d mcp key(s) and %d notification(s). Delete them first or deactivate the company.")
                     .formatted(company.getCode(), users, emailAccounts, templates, bots,
-                            whatsAppDevices, apiClients, notifications));
+                            whatsAppDevices, apiClients, mcpKeys, notifications));
         }
         repository.delete(company);
     }

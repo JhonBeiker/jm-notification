@@ -2,6 +2,7 @@ package com.jmcode.notification.company.service;
 
 import com.jmcode.notification.company.entity.Company;
 import com.jmcode.notification.company.repository.CompanyRepository;
+import com.jmcode.notification.mcp.model.McpPrincipal;
 import com.jmcode.notification.security.entity.ApiClient;
 import com.jmcode.notification.security.model.AuthPrincipal;
 import com.jmcode.notification.security.model.Role;
@@ -75,6 +76,9 @@ public class CompanyScope {
         }
         if (principal instanceof ApiClient client) {
             return client.getCompany() == null ? null : client.getCompany().getId();
+        }
+        if (principal instanceof McpPrincipal mcp) {
+            return mcp.companyId();
         }
         return null;
     }

@@ -47,6 +47,10 @@ public class RateLimiterService {
         return tryConsume("login:" + key, properties.loginBurst(), properties.loginAttemptsPerMinute());
     }
 
+    public Decision tryConsumeMcp(String key, int burst, int requestsPerMinute) {
+        return tryConsume("mcp:" + key, burst, requestsPerMinute);
+    }
+
     private Decision tryConsume(String bucketKey, int burst, int requestsPerMinute) {
         if (!properties.enabled() || requestsPerMinute <= 0) {
             return Decision.allowed(Long.MAX_VALUE);

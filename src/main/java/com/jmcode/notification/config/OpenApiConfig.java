@@ -32,6 +32,8 @@ public class OpenApiConfig {
                                 - Endpoints `/api/v1/admin/**`: JWT de administrador (`Authorization: Bearer ...`),
                                   obtenido en `POST /api/v1/admin/auth/login`.
                                 - Endpoints `/api/v1/notifications/**`: API Key de cliente (`X-Api-Key`).
+                                - Endpoint MCP `/mcp`: MCP API Key (`Authorization: Bearer jmm_...` o `X-Mcp-Key`),
+                                  creada en `/api/v1/admin/mcp-keys`.
                                 """)
                         .version("v1")
                         .contact(new Contact().name("JMCODE").email("dev@jmcode.com"))
