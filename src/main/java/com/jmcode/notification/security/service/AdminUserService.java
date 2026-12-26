@@ -22,6 +22,7 @@ public class AdminUserService {
 
     private final AdminUserRepository repository;
     private final PasswordEncoder passwordEncoder;
+    private final AdminSessionValidator sessionValidator;
 
     @Transactional
     public AdminUser create(String email, String rawPassword, Role role, Company company) {
@@ -56,7 +57,9 @@ public class AdminUserService {
         user.setRole(role);
         user.setCompany(company);
         user.setActive(active);
-        return repository.save(user);
+        AdminUser saved = repository.save(user);
+        sessionValidator.evictUser(id);
+        return saved;
     }
 
     @Transactional
@@ -64,11 +67,13 @@ public class AdminUserService {
         AdminUser user = getById(id);
         user.setPasswordHash(passwordEncoder.encode(rawPassword));
         repository.save(user);
+        sessionValidator.evictUser(id);
     }
 
     @Transactional
     public void delete(Long id) {
         repository.delete(getById(id));
+        sessionValidator.evictUser(id);
     }
 
     /**

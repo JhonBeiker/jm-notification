@@ -59,26 +59,26 @@ public class TelegramNotificationChannel implements NotificationChannel {
             // Un clientCode de otra empresa es un 403, no un fallo del proveedor: se propaga.
             throw ex;
         } catch (RuntimeException ex) {
-            return NotificationResult.failed(supports(), request.to(), ex.getMessage());
+            return NotificationResult.permanentFailure(supports(), request.to(), ex.getMessage());
         }
 
         TelegramBotClient botClient = accountManager.getClient(account);
         if (!botClient.isConfigured()) {
-            return NotificationResult.failed(supports(), request.to(),
+            return NotificationResult.permanentFailure(supports(), request.to(),
                     "Telegram bot token not configured for clientCode: " + account.getClientCode());
         }
 
         boolean requireActive = account.isRequireActiveSubscriber();
         Optional<ResolvedTarget> target = resolveTarget(request.to(), requireActive);
         if (target.isEmpty()) {
-            return NotificationResult.failed(supports(), request.to(),
+            return NotificationResult.permanentFailure(supports(), request.to(),
                     "Unable to resolve Telegram target. Use the chat_id of an active subscriber, "
                             + "a linked externalUserId, or the deep-link payload from /start");
         }
 
         ResolvedTarget resolved = target.get();
         if (requireActive && !resolved.active()) {
-            return NotificationResult.failed(supports(), request.to(),
+            return NotificationResult.permanentFailure(supports(), request.to(),
                     "User is not an active Telegram subscriber. They must open the bot and send /start first");
         }
 
@@ -95,7 +95,8 @@ public class TelegramNotificationChannel implements NotificationChannel {
             if (Boolean.FALSE.equals(response.get("ok"))) {
                 String description = String.valueOf(response.getOrDefault("description", "Unknown Telegram error"));
                 handleProviderError(resolved.chatId(), description);
-                return NotificationResult.failed(supports(), chatId, description);
+                boolean retryable = isRetryableTelegramErrorCode(response.get("error_code"));
+                return NotificationResult.failed(supports(), chatId, description, retryable);
             }
 
             String messageId = extractMessageId(response);
@@ -104,8 +105,14 @@ public class TelegramNotificationChannel implements NotificationChannel {
             return NotificationResult.sent(supports(), chatId, messageId);
         } catch (RestClientResponseException ex) {
             handleProviderError(resolved.chatId(), ex.getResponseBodyAsString());
-            log.error("Telegram rejected message to {} clientCode={}", chatId, account.getClientCode(), ex);
-            return NotificationResult.failed(supports(), chatId, ex.getMessage());
+            int status = ex.getStatusCode().value();
+            boolean retryable = status == 429 || status >= 500;
+            log.error("Telegram rejected message to {} clientCode={} status={} retryable={}",
+                    chatId, account.getClientCode(), status, retryable, ex);
+            return NotificationResult.failed(supports(), chatId, ex.getMessage(), retryable);
+        } catch (IllegalArgumentException ex) {
+            log.error("Invalid Telegram payload to {} clientCode={}", chatId, account.getClientCode(), ex);
+            return NotificationResult.permanentFailure(supports(), chatId, ex.getMessage());
         } catch (Exception ex) {
             log.error("Failed to send Telegram message to {} clientCode={}", chatId, account.getClientCode(), ex);
             return NotificationResult.failed(supports(), chatId, ex.getMessage());
@@ -165,6 +172,14 @@ public class TelegramNotificationChannel implements NotificationChannel {
             return messageId != null ? messageId.toString() : null;
         }
         return null;
+    }
+
+    private static boolean isRetryableTelegramErrorCode(Object errorCode) {
+        if (errorCode instanceof Number number) {
+            int code = number.intValue();
+            return code == 429 || code >= 500;
+        }
+        return false;
     }
 
     private record ResolvedTarget(Long chatId, boolean active) {

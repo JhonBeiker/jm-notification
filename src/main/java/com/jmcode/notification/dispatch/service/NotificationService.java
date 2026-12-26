@@ -11,9 +11,12 @@ import com.jmcode.notification.common.exception.NotificationSendException;
 import com.jmcode.notification.dispatch.dto.BulkNotificationRequestDto;
 import com.jmcode.notification.dispatch.dto.NotificationRequestDto;
 import com.jmcode.notification.dispatch.entity.NotificationLog;
+import com.jmcode.notification.dispatch.config.CircuitBreakerProperties;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.stereotype.Service;
 
+import java.time.Duration;
 import java.util.EnumMap;
 import java.util.List;
 import java.util.Map;
@@ -28,8 +31,22 @@ public class NotificationService {
 
     private final Map<ChannelType, NotificationChannel> channels;
     private final NotificationLogService notificationLogService;
+    private final ProviderCircuitBreaker circuitBreaker;
+    private final NotificationMetrics metrics;
 
     public NotificationService(List<NotificationChannel> channelList, NotificationLogService notificationLogService) {
+        this(channelList, notificationLogService,
+                new ProviderCircuitBreaker(new CircuitBreakerProperties(false, Duration.ofSeconds(30) != null ? 5 : 5, Duration.ofSeconds(30), 1)),
+                null);
+    }
+
+    @Autowired
+    public NotificationService(
+            List<NotificationChannel> channelList,
+            NotificationLogService notificationLogService,
+            ProviderCircuitBreaker circuitBreaker,
+            NotificationMetrics metrics
+    ) {
         Map<ChannelType, NotificationChannel> byType = new EnumMap<>(ChannelType.class);
         for (NotificationChannel channel : channelList) {
             NotificationChannel previous = byType.put(channel.supports(), channel);
@@ -40,6 +57,8 @@ public class NotificationService {
         }
         this.channels = Map.copyOf(byType);
         this.notificationLogService = notificationLogService;
+        this.circuitBreaker = circuitBreaker;
+        this.metrics = metrics;
     }
 
     /**
@@ -61,7 +80,9 @@ public class NotificationService {
         String idempotencyKey = NotificationLogService.normalizeIdempotencyKey(rawIdempotencyKey);
 
         if (idempotencyKey == null) {
-            NotificationResult result = channel.send(request);
+            long startedNanos = System.nanoTime();
+            NotificationResult result = circuitBreaker.execute(channel.supports(), request, () -> channel.send(request));
+            recordSyncMetrics(channel.supports(), result.status(), startedNanos);
             notificationLogService.record(request, result);
             if (result.status() == NotificationStatus.FAILED) {
                 throw new NotificationSendException(result);
@@ -76,12 +97,14 @@ public class NotificationService {
         }
 
         NotificationResult result;
+        long startedNanos = System.nanoTime();
         try {
-            result = channel.send(request);
+            result = circuitBreaker.execute(channel.supports(), request, () -> channel.send(request));
         } catch (RuntimeException ex) {
             notificationLogService.releaseReserved(reservation.log().getId());
             throw ex;
         }
+        recordSyncMetrics(channel.supports(), result.status(), startedNanos);
 
         notificationLogService.completeReserved(reservation.log().getId(), request, result);
         if (result.status() == NotificationStatus.FAILED) {
@@ -133,6 +156,12 @@ public class NotificationService {
             // En un envío suelto esto sale como 403; dentro del lote es un elemento fallido
             // más, para no tumbar el resto por un clientCode que no es de esta API Key.
             return NotificationResult.failed(dto.channel(), dto.to(), ex.getMessage());
+        }
+    }
+
+    private void recordSyncMetrics(ChannelType channel, NotificationStatus status, long startedNanos) {
+        if (metrics != null) {
+            metrics.recordDelivery(channel, status, "sync", Duration.ofNanos(System.nanoTime() - startedNanos));
         }
     }
 

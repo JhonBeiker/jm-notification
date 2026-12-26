@@ -1,5 +1,6 @@
 package com.jmcode.notification.whatsapp.channel;
 
+import com.jmcode.notification.common.exception.UpstreamServiceException;
 import com.jmcode.notification.whatsapp.client.GowaClient;
 import com.jmcode.notification.whatsapp.entity.WhatsAppDevice;
 import com.jmcode.notification.whatsapp.service.WhatsAppDeviceManager;
@@ -61,22 +62,22 @@ public class WhatsAppNotificationChannel implements NotificationChannel {
             // Un clientCode de otra empresa es un 403, no un fallo del proveedor: se propaga.
             throw ex;
         } catch (RuntimeException ex) {
-            return NotificationResult.failed(supports(), request.to(), ex.getMessage());
+            return NotificationResult.permanentFailure(supports(), request.to(), ex.getMessage());
         }
 
         String to = normalizeRecipient(request.to());
         if (!StringUtils.hasText(to)) {
-            return NotificationResult.failed(supports(), request.to(),
+            return NotificationResult.permanentFailure(supports(), request.to(),
                     "Invalid WhatsApp recipient. Use an international phone number or a JID");
         }
         if (!StringUtils.hasText(device.getDeviceId())) {
-            return NotificationResult.failed(supports(), to,
+            return NotificationResult.permanentFailure(supports(), to,
                     "WhatsApp device not provisioned in GOWA for clientCode: " + device.getClientCode());
         }
 
         GowaClient client = deviceManager.getClient(device);
         if (!client.isConfigured()) {
-            return NotificationResult.failed(supports(), to,
+            return NotificationResult.permanentFailure(supports(), to,
                     "GOWA apiUrl not configured for clientCode: " + device.getClientCode());
         }
 
@@ -90,9 +91,15 @@ public class WhatsAppNotificationChannel implements NotificationChannel {
             log.info("WhatsApp message sent to {} id={} device={} clientCode={}",
                     to, messageId, device.getDeviceId(), device.getClientCode());
             return NotificationResult.sent(supports(), to, messageId);
-        } catch (Exception ex) {
+        } catch (UpstreamServiceException ex) {
+            int status = ex.getStatus();
+            boolean retryable = status == 0 || status == 429 || status >= 500;
             // GOWA responde 401 "you are not logged in" mientras el dispositivo no está
             // emparejado: es la causa más común y conviene que se lea tal cual en el detalle.
+            log.error("Failed to send WhatsApp message to {} device={} status={} retryable={}",
+                    to, device.getDeviceId(), status, retryable, ex);
+            return NotificationResult.failed(supports(), to, ex.getMessage(), retryable);
+        } catch (Exception ex) {
             log.error("Failed to send WhatsApp message to {} device={}", to, device.getDeviceId(), ex);
             return NotificationResult.failed(supports(), to, ex.getMessage());
         }

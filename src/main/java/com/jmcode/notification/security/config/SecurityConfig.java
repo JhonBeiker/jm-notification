@@ -10,10 +10,15 @@ import com.jmcode.notification.security.filter.JwtAuthFilter;
 import com.jmcode.notification.security.filter.RateLimitFilter;
 import com.jmcode.notification.security.model.Role;
 import com.jmcode.notification.security.repository.ApiClientRepository;
+import com.jmcode.notification.security.service.AdminSessionValidator;
 import com.jmcode.notification.security.service.ApiClientService;
 import com.jmcode.notification.security.service.ApiKeyGenerator;
 import com.jmcode.notification.security.service.JwtService;
 import com.jmcode.notification.security.service.RateLimiterService;
+import org.springframework.security.config.Customizer;
+import org.springframework.web.cors.CorsConfiguration;
+import org.springframework.web.cors.CorsConfigurationSource;
+import org.springframework.web.cors.UrlBasedCorsConfigurationSource;
 import tools.jackson.databind.ObjectMapper;
 import jakarta.servlet.http.HttpServletResponse;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
@@ -51,8 +56,27 @@ public class SecurityConfig {
     }
 
     @Bean
-    JwtAuthFilter jwtAuthFilter(JwtService jwtService) {
-        return new JwtAuthFilter(jwtService);
+    JwtAuthFilter jwtAuthFilter(JwtService jwtService, AdminSessionValidator sessionValidator) {
+        return new JwtAuthFilter(jwtService, sessionValidator);
+    }
+
+    @Bean
+    CorsConfigurationSource corsConfigurationSource(CorsProperties corsProperties) {
+        UrlBasedCorsConfigurationSource source = new UrlBasedCorsConfigurationSource();
+        var origins = corsProperties.normalizedAllowedOrigins();
+        if (!origins.isEmpty()) {
+            CorsConfiguration config = new CorsConfiguration();
+            config.setAllowedOrigins(origins);
+            config.setAllowedMethods(corsProperties.allowedMethods());
+            config.setAllowedHeaders(corsProperties.allowedHeaders());
+            config.setExposedHeaders(corsProperties.exposedHeaders());
+            config.setAllowCredentials(corsProperties.allowCredentials());
+            if (corsProperties.maxAge() != null) {
+                config.setMaxAge(corsProperties.maxAge());
+            }
+            source.registerCorsConfiguration("/**", config);
+        }
+        return source;
     }
 
     @Bean
@@ -110,10 +134,12 @@ public class SecurityConfig {
     ) throws Exception {
         http
                 .csrf(AbstractHttpConfigurer::disable)
-                .cors(AbstractHttpConfigurer::disable)
+                .cors(Customizer.withDefaults())
                 .sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
                 .authorizeHttpRequests(auth -> auth
                         .requestMatchers(PUBLIC_PATHS).permitAll()
+                        // Métricas Micrometer/Prometheus y otros endpoints sensibles de Actuator: sólo SUPER_ADMIN.
+                        .requestMatchers("/actuator/**").hasRole(Role.SUPER_ADMIN.name())
                         // Telegram entrega los updates sin credenciales: la autenticación
                         // real es el secret token que valida el propio controlador.
                         .requestMatchers(HttpMethod.POST, "/api/v1/telegram/webhook").permitAll()

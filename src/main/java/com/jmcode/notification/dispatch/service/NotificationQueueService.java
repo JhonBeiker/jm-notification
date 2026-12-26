@@ -7,21 +7,27 @@ import com.jmcode.notification.channel.NotificationResult;
 import com.jmcode.notification.channel.NotificationStatus;
 import com.jmcode.notification.common.exception.ChannelNotFoundException;
 import com.jmcode.notification.common.exception.ConflictException;
+import com.jmcode.notification.common.web.RequestIdFilter;
 import com.jmcode.notification.company.entity.Company;
 import com.jmcode.notification.company.service.CompanyScope;
 import com.jmcode.notification.config.NotificationProperties;
+import com.jmcode.notification.dispatch.config.CircuitBreakerProperties;
 import com.jmcode.notification.dispatch.entity.NotificationLog;
 import com.jmcode.notification.dispatch.repository.NotificationLogRepository;
+import com.jmcode.notification.security.entity.ApiClient;
 import com.jmcode.notification.security.model.AuthPrincipal;
 import com.jmcode.notification.security.model.Role;
 import jakarta.annotation.PreDestroy;
 import jakarta.persistence.EntityNotFoundException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.slf4j.MDC;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
+import org.springframework.security.core.Authentication;
 import org.springframework.security.core.context.SecurityContext;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.stereotype.Service;
@@ -33,6 +39,7 @@ import tools.jackson.databind.ObjectMapper;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.EnumMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -59,12 +66,19 @@ public class NotificationQueueService {
     private static final int MAX_PROVIDER_MESSAGE_ID_LENGTH = 255;
     private static final int MAX_DETAIL_LENGTH = 1000;
 
+    private static final String REQUEST_ID_METADATA_KEY = "_requestId";
+    private static final String MDC_NOTIFICATION_ID = "notificationId";
+
     private final Map<ChannelType, NotificationChannel> channels;
     private final NotificationLogRepository repository;
     private final CompanyScope companyScope;
     private final NotificationProperties properties;
     private final ObjectMapper objectMapper;
     private final TransactionTemplate transactionTemplate;
+    private final ProviderCircuitBreaker circuitBreaker;
+    private final NotificationMetrics metrics;
+    private final WebhookUrlValidator webhookUrlValidator;
+    private final DeliveryWebhookDispatcher webhookDispatcher;
     private final ExecutorService deliveryExecutor;
     private final int deliveryConcurrency;
 
@@ -76,6 +90,37 @@ public class NotificationQueueService {
             ObjectMapper objectMapper,
             TransactionTemplate transactionTemplate
     ) {
+        this(channelList, repository, companyScope, properties, objectMapper, transactionTemplate,
+                new ProviderCircuitBreaker(new CircuitBreakerProperties(false, 5, Duration.ofSeconds(30), 1)),
+                null, null, null);
+    }
+
+    public NotificationQueueService(
+            List<NotificationChannel> channelList,
+            NotificationLogRepository repository,
+            CompanyScope companyScope,
+            NotificationProperties properties,
+            ObjectMapper objectMapper,
+            TransactionTemplate transactionTemplate,
+            ProviderCircuitBreaker circuitBreaker
+    ) {
+        this(channelList, repository, companyScope, properties, objectMapper, transactionTemplate,
+                circuitBreaker, null, null, null);
+    }
+
+    @Autowired
+    public NotificationQueueService(
+            List<NotificationChannel> channelList,
+            NotificationLogRepository repository,
+            CompanyScope companyScope,
+            NotificationProperties properties,
+            ObjectMapper objectMapper,
+            TransactionTemplate transactionTemplate,
+            ProviderCircuitBreaker circuitBreaker,
+            NotificationMetrics metrics,
+            WebhookUrlValidator webhookUrlValidator,
+            DeliveryWebhookDispatcher webhookDispatcher
+    ) {
         Map<ChannelType, NotificationChannel> byType = new EnumMap<>(ChannelType.class);
         for (NotificationChannel channel : channelList) {
             byType.put(channel.supports(), channel);
@@ -86,6 +131,10 @@ public class NotificationQueueService {
         this.properties = properties;
         this.objectMapper = objectMapper;
         this.transactionTemplate = transactionTemplate;
+        this.circuitBreaker = circuitBreaker;
+        this.metrics = metrics;
+        this.webhookUrlValidator = webhookUrlValidator;
+        this.webhookDispatcher = webhookDispatcher;
         this.deliveryConcurrency = Math.max(1, properties.queue().deliveryConcurrency());
         this.deliveryExecutor = this.deliveryConcurrency > 1 ? createDeliveryExecutor(this.deliveryConcurrency) : null;
     }
@@ -117,7 +166,7 @@ public class NotificationQueueService {
 
     /** Encola una notificación para envío asíncrono con el límite de reintentos configurado. */
     public NotificationLog enqueue(NotificationRequest request) {
-        return enqueue(request, null);
+        return enqueue(request, null, null);
     }
 
     /**
@@ -125,9 +174,18 @@ public class NotificationQueueService {
      * una notificación para la misma empresa y clave, devuelve la existente sin crear duplicados.
      */
     public NotificationLog enqueue(NotificationRequest request, String rawIdempotencyKey) {
+        return enqueue(request, rawIdempotencyKey, null);
+    }
+
+    /**
+     * Encola una notificación para envío asíncrono con soporte opcional de {@code idempotencyKey}
+     * y {@code callbackUrl} (validada contra SSRF; si se omite, hereda la configurada en el {@code ApiClient}).
+     */
+    public NotificationLog enqueue(NotificationRequest request, String rawIdempotencyKey, String rawCallbackUrl) {
         resolveChannel(request.channel());
         String idempotencyKey = NotificationLogService.normalizeIdempotencyKey(rawIdempotencyKey);
         Company owner = companyScope.resolveOwner(null);
+        ResolvedCallback callback = resolveCallback(rawCallbackUrl);
 
         if (idempotencyKey != null) {
             Optional<NotificationLog> existing = findByOwnerAndIdempotencyKey(owner, idempotencyKey);
@@ -149,7 +207,9 @@ public class NotificationQueueService {
                 entry.setTemplateName(truncate(request.templateName(), MAX_TEMPLATE_NAME_LENGTH));
                 entry.setIdempotencyKey(idempotencyKey);
                 entry.setDetail("Queued for delivery");
-                entry.setPayloadJson(serializePayload(request));
+                entry.setPayloadJson(serializePayload(attachRequestIdIfPresent(request)));
+                entry.setCallbackUrl(callback.url());
+                entry.setCallbackSecret(callback.secret());
                 entry.setAttempts(0);
                 entry.setMaxAttempts(Math.max(1, properties.queue().maxAttempts()));
                 entry.setNextAttemptAt(now);
@@ -162,6 +222,36 @@ public class NotificationQueueService {
             }
             throw ex;
         }
+    }
+
+    private ResolvedCallback resolveCallback(String rawCallbackUrl) {
+        ApiClient currentClient = currentApiClient();
+        String effectiveUrl = StringUtils.hasText(rawCallbackUrl)
+                ? rawCallbackUrl.trim()
+                : (currentClient != null && StringUtils.hasText(currentClient.getWebhookUrl())
+                        ? currentClient.getWebhookUrl().trim()
+                        : null);
+        if (!StringUtils.hasText(effectiveUrl)) {
+            return new ResolvedCallback(null, null);
+        }
+        if (webhookUrlValidator != null) {
+            webhookUrlValidator.validate(effectiveUrl);
+        }
+        String secret = currentClient != null && StringUtils.hasText(currentClient.getWebhookSecret())
+                ? currentClient.getWebhookSecret()
+                : null;
+        return new ResolvedCallback(effectiveUrl, secret);
+    }
+
+    private static ApiClient currentApiClient() {
+        Authentication auth = SecurityContextHolder.getContext().getAuthentication();
+        if (auth != null && auth.getPrincipal() instanceof ApiClient client) {
+            return client;
+        }
+        return null;
+    }
+
+    private record ResolvedCallback(String url, String secret) {
     }
 
     private Optional<NotificationLog> findByOwnerAndIdempotencyKey(Company owner, String idempotencyKey) {
@@ -284,20 +374,43 @@ public class NotificationQueueService {
             return;
         }
 
-        NotificationResult result;
-        boolean retryable = true;
-        try {
-            result = sendWithCompanyScope(snapshot.getCompany(), channel, request);
-        } catch (AccessDeniedException ex) {
-            // Un clientCode de otra empresa no se arregla reintentando: fallo definitivo.
-            result = NotificationResult.failed(snapshot.getChannel(), snapshot.getRecipient(), ex.getMessage());
-            retryable = false;
-        } catch (RuntimeException ex) {
-            log.error("Unexpected error delivering queued notification id={}", id, ex);
-            result = NotificationResult.failed(snapshot.getChannel(), snapshot.getRecipient(), ex.getMessage());
+        String previousRequestId = MDC.get(RequestIdFilter.MDC_KEY);
+        String propagatedRequestId = request.metadata() != null ? request.metadata().get(REQUEST_ID_METADATA_KEY) : null;
+        if (StringUtils.hasText(propagatedRequestId)) {
+            MDC.put(RequestIdFilter.MDC_KEY, propagatedRequestId);
         }
+        MDC.put(MDC_NOTIFICATION_ID, String.valueOf(id));
+        long startedNanos = System.nanoTime();
+        NotificationResult result;
+        boolean retryable;
+        try {
+            try {
+                result = circuitBreaker.execute(channel.supports(), request,
+                        () -> sendWithCompanyScope(snapshot.getCompany(), channel, request));
+                retryable = result.retryable();
+            } catch (AccessDeniedException ex) {
+                // Un clientCode de otra empresa no se arregla reintentando: fallo definitivo.
+                result = NotificationResult.permanentFailure(snapshot.getChannel(), snapshot.getRecipient(), ex.getMessage());
+                retryable = false;
+            } catch (RuntimeException ex) {
+                log.error("Unexpected error delivering queued notification id={}", id, ex);
+                result = NotificationResult.failed(snapshot.getChannel(), snapshot.getRecipient(), ex.getMessage());
+                retryable = true;
+            }
 
-        finalizeAttempt(id, result, retryable);
+            if (metrics != null) {
+                metrics.recordDelivery(snapshot.getChannel(), result.status(), "async",
+                        Duration.ofNanos(System.nanoTime() - startedNanos));
+            }
+            finalizeAttempt(id, result, retryable);
+        } finally {
+            MDC.remove(MDC_NOTIFICATION_ID);
+            if (previousRequestId != null) {
+                MDC.put(RequestIdFilter.MDC_KEY, previousRequestId);
+            } else {
+                MDC.remove(RequestIdFilter.MDC_KEY);
+            }
+        }
     }
 
     private NotificationResult sendWithCompanyScope(Company company, NotificationChannel channel, NotificationRequest request) {
@@ -317,10 +430,10 @@ public class NotificationQueueService {
     }
 
     private void finalizeAttempt(Long id, NotificationResult result, boolean retryable) {
-        transactionTemplate.executeWithoutResult(txStatus -> {
+        NotificationLog terminalEntry = transactionTemplate.execute(txStatus -> {
             NotificationLog entry = repository.findById(id).orElse(null);
             if (entry == null) {
-                return;
+                return null;
             }
             Instant now = Instant.now();
             int nextAttemptNumber = entry.getAttempts() + 1;
@@ -329,36 +442,50 @@ public class NotificationQueueService {
             entry.setProviderMessageId(truncate(result.providerMessageId(), MAX_PROVIDER_MESSAGE_ID_LENGTH));
             entry.setDetail(truncate(result.detail(), MAX_DETAIL_LENGTH));
 
+            boolean terminal;
             if (result.status() == NotificationStatus.SENT || result.status() == NotificationStatus.SKIPPED) {
                 entry.setStatus(result.status());
                 entry.setNextAttemptAt(null);
                 // Ya no hace falta conservar el payload (ni posibles adjuntos base64) una vez entregada.
                 entry.setPayloadJson(null);
+                terminal = true;
             } else if (retryable && nextAttemptNumber < entry.getMaxAttempts()) {
                 Duration backoff = computeBackoff(nextAttemptNumber);
                 entry.setStatus(NotificationStatus.QUEUED);
                 entry.setNextAttemptAt(now.plus(backoff));
+                if (metrics != null) {
+                    metrics.recordRetry(entry.getChannel());
+                }
                 log.warn("Notification id={} failed on attempt {}/{}; retrying in {}: {}",
                         id, nextAttemptNumber, entry.getMaxAttempts(), backoff, result.detail());
+                terminal = false;
             } else {
                 entry.setStatus(NotificationStatus.FAILED);
                 entry.setNextAttemptAt(null);
                 log.error("Notification id={} permanently FAILED after {}/{} attempt(s): {}",
                         id, nextAttemptNumber, entry.getMaxAttempts(), result.detail());
+                terminal = true;
             }
-            repository.save(entry);
+            NotificationLog saved = repository.save(entry);
+            return terminal ? saved : null;
         });
+        if (terminalEntry != null && webhookDispatcher != null) {
+            webhookDispatcher.dispatch(terminalEntry);
+        }
     }
 
     private void markTerminalFailure(Long id, String detail) {
-        transactionTemplate.executeWithoutResult(txStatus -> repository.findById(id).ifPresent(entry -> {
+        NotificationLog terminalEntry = transactionTemplate.execute(txStatus -> repository.findById(id).map(entry -> {
             entry.setAttempts(entry.getAttempts() + 1);
             entry.setLastAttemptAt(Instant.now());
             entry.setStatus(NotificationStatus.FAILED);
             entry.setNextAttemptAt(null);
             entry.setDetail(truncate(detail, MAX_DETAIL_LENGTH));
-            repository.save(entry);
-        }));
+            return repository.save(entry);
+        }).orElse(null));
+        if (terminalEntry != null && webhookDispatcher != null) {
+            webhookDispatcher.dispatch(terminalEntry);
+        }
     }
 
     /** Backoff exponencial: initialBackoff * 2^(failedAttempt - 1), acotado por maxBackoff. */
@@ -382,6 +509,26 @@ public class NotificationQueueService {
             throw new ChannelNotFoundException(type);
         }
         return channel;
+    }
+
+    private static NotificationRequest attachRequestIdIfPresent(NotificationRequest request) {
+        String requestId = MDC.get(RequestIdFilter.MDC_KEY);
+        if (!StringUtils.hasText(requestId)) {
+            return request;
+        }
+        Map<String, String> metadata = new LinkedHashMap<>(request.metadata() == null ? Map.of() : request.metadata());
+        metadata.putIfAbsent(REQUEST_ID_METADATA_KEY, requestId);
+        return new NotificationRequest(
+                request.channel(),
+                request.to(),
+                request.subject(),
+                request.message(),
+                request.clientCode(),
+                metadata,
+                request.templateName(),
+                request.variables(),
+                request.attachments()
+        );
     }
 
     private String serializePayload(NotificationRequest request) {

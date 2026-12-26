@@ -4,6 +4,7 @@ import com.jmcode.notification.security.service.ApiClientService;
 import com.jmcode.notification.security.dto.ApiClientResponseDto;
 import com.jmcode.notification.security.dto.CreateApiClientRequestDto;
 import com.jmcode.notification.security.dto.CreatedApiClientResponseDto;
+import com.jmcode.notification.security.dto.UpdateApiClientWebhookRequestDto;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.security.SecurityRequirement;
 import io.swagger.v3.oas.annotations.tags.Tag;
@@ -14,6 +15,7 @@ import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
@@ -54,6 +56,17 @@ public class ApiClientAdminController {
         String plainKey = apiClientService.rotateKey(id);
         var client = apiClientService.getById(id);
         return CreatedApiClientResponseDto.from(client, plainKey);
+    }
+
+    @PutMapping("/{id}/webhook")
+    @Operation(summary = "Configurar o limpiar el webhook de entrega saliente de un cliente",
+            description = "La URL se valida contra SSRF (se bloquean direcciones privadas/loopback). "
+                    + "Enviar webhookUrl vacío desactiva el webhook y elimina el secreto.")
+    public ApiClientResponseDto updateWebhook(
+            @PathVariable Long id,
+            @Valid @RequestBody UpdateApiClientWebhookRequestDto dto
+    ) {
+        return ApiClientResponseDto.from(apiClientService.updateWebhook(id, dto.webhookUrl(), dto.webhookSecret()));
     }
 
     @DeleteMapping("/{id}")

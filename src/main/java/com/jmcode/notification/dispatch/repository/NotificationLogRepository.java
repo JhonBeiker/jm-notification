@@ -9,9 +9,13 @@ import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.JpaSpecificationExecutor;
 import org.springframework.data.jpa.repository.Lock;
+import org.springframework.data.jpa.repository.Modifying;
+import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.jpa.repository.QueryHints;
+import org.springframework.data.repository.query.Param;
 
 import java.time.Instant;
+import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
 
@@ -28,6 +32,10 @@ public interface NotificationLogRepository extends JpaRepository<NotificationLog
 
     long countByCompanyId(Long companyId);
 
+    long countByStatus(NotificationStatus status);
+
+    long countByStatusAndLastAttemptAtBefore(NotificationStatus status, Instant cutoff);
+
     Optional<NotificationLog> findByCompanyIdAndIdempotencyKey(Long companyId, String idempotencyKey);
 
     Optional<NotificationLog> findByCompanyIsNullAndIdempotencyKey(String idempotencyKey);
@@ -40,4 +48,28 @@ public interface NotificationLogRepository extends JpaRepository<NotificationLog
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @QueryHints(@QueryHint(name = "jakarta.persistence.lock.timeout", value = SKIP_LOCKED_TIMEOUT))
     List<NotificationLog> findByStatusAndLastAttemptAtBefore(NotificationStatus status, Instant cutoff);
+
+    @Query("select n.id from NotificationLog n "
+            + "where n.status = :status and n.payloadJson is not null and n.createdAt < :cutoff "
+            + "order by n.createdAt asc, n.id asc")
+    List<Long> findIdsWithExpiredPayload(
+            @Param("status") NotificationStatus status,
+            @Param("cutoff") Instant cutoff,
+            Pageable pageable);
+
+    @Modifying(clearAutomatically = true, flushAutomatically = true)
+    @Query("update NotificationLog n set n.payloadJson = null where n.id in :ids")
+    int clearPayloadByIds(@Param("ids") Collection<Long> ids);
+
+    @Query("select n.id from NotificationLog n "
+            + "where n.status in :statuses and n.createdAt < :cutoff "
+            + "order by n.createdAt asc, n.id asc")
+    List<Long> findIdsByStatusInAndCreatedAtBefore(
+            @Param("statuses") Collection<NotificationStatus> statuses,
+            @Param("cutoff") Instant cutoff,
+            Pageable pageable);
+
+    @Modifying(clearAutomatically = true, flushAutomatically = true)
+    @Query("delete from NotificationLog n where n.id in :ids")
+    int deleteByIdIn(@Param("ids") Collection<Long> ids);
 }
