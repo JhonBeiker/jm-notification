@@ -60,6 +60,13 @@ public class ApiClient {
     @Column(name = "last_used_at")
     private Instant lastUsedAt;
 
+    @Column(name = "webhook_url", length = 512)
+    private String webhookUrl;
+
+    /** Secreto HMAC-SHA256 cifrado en reposo con PasswordEncryptor. */
+    @Column(name = "webhook_secret", length = 512)
+    private String webhookSecret;
+
     @Column(nullable = false)
     private boolean active = true;
 

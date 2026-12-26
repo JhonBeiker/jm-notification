@@ -18,7 +18,7 @@ class JwtServiceTest {
     private static final String SECRET = "a-test-secret-that-is-long-enough-32";
 
     private static JwtService jwtService(String secret, Duration ttl) {
-        return new JwtService(new AuthProperties("", "", secret, ttl));
+        return new JwtService(new AuthProperties("", "", secret, ttl, Duration.ofMinutes(1), Duration.ofSeconds(30)));
     }
 
     @Test

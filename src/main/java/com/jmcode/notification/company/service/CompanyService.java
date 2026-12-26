@@ -9,6 +9,7 @@ import com.jmcode.notification.email.repository.EmailTemplateRepository;
 import com.jmcode.notification.mcp.repository.McpApiKeyRepository;
 import com.jmcode.notification.security.repository.AdminUserRepository;
 import com.jmcode.notification.security.repository.ApiClientRepository;
+import com.jmcode.notification.security.service.AdminSessionValidator;
 import com.jmcode.notification.telegram.repository.TelegramBotAccountRepository;
 import com.jmcode.notification.whatsapp.repository.WhatsAppDeviceRepository;
 import jakarta.persistence.EntityNotFoundException;
@@ -31,6 +32,7 @@ public class CompanyService {
     private final WhatsAppDeviceRepository whatsAppDeviceRepository;
     private final NotificationLogRepository notificationLogRepository;
     private final McpApiKeyRepository mcpApiKeyRepository;
+    private final AdminSessionValidator sessionValidator;
 
     @Transactional(readOnly = true)
     public List<Company> listAll() {
@@ -58,7 +60,9 @@ public class CompanyService {
                     throw new IllegalArgumentException("Company already exists for code: " + code);
                 });
         company.setCode(code);
-        return repository.save(company);
+        Company saved = repository.save(company);
+        sessionValidator.evictCompany(saved.getId());
+        return saved;
     }
 
     /**
@@ -84,5 +88,6 @@ public class CompanyService {
                             whatsAppDevices, apiClients, mcpKeys, notifications));
         }
         repository.delete(company);
+        sessionValidator.evictCompany(id);
     }
 }

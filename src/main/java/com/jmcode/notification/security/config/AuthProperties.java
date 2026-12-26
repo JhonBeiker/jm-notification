@@ -10,6 +10,8 @@ public record AuthProperties(
         @DefaultValue("") String adminEmail,
         @DefaultValue("") String adminPassword,
         @DefaultValue("") String jwtSecret,
-        @DefaultValue("12h") Duration jwtTtl
+        @DefaultValue("12h") Duration jwtTtl,
+        @DefaultValue("1m") Duration apiKeyLastUsedDebounce,
+        @DefaultValue("30s") Duration jwtStatusCacheTtl
 ) {
 }

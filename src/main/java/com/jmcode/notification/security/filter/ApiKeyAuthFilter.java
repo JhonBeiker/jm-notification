@@ -52,6 +52,6 @@ public class ApiKeyAuthFilter extends OncePerRequestFilter {
         UsernamePasswordAuthenticationToken authentication = new UsernamePasswordAuthenticationToken(
                 client, null, List.of(new SimpleGrantedAuthority(API_CLIENT_AUTHORITY)));
         SecurityContextHolder.getContext().setAuthentication(authentication);
-        apiClientService.touchLastUsed(client.getId());
+        apiClientService.touchLastUsedDebounced(client.getId());
     }
 }

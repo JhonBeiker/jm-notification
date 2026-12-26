@@ -32,15 +32,35 @@ spring:
       # Sin timeouts, una llamada colgada a Telegram/Meta bloquea el hilo indefinidamente.
       connect-timeout: ${HTTP_CONNECT_TIMEOUT:5s}
       read-timeout: ${HTTP_READ_TIMEOUT:15s}
+  lifecycle:
+    timeout-per-shutdown-phase: ${SHUTDOWN_TIMEOUT:30s}
+  task:
+    scheduling:
+      pool:
+        size: ${SCHEDULING_POOL_SIZE:2}
+      shutdown:
+        await-termination: true
+        await-termination-period: ${SCHEDULING_SHUTDOWN_TIMEOUT:30s}
 
 server:
   port: ${SERVER_PORT:8050}
+  shutdown: graceful
 
 management:
   endpoints:
     web:
       exposure:
-        include: health,info
+        include: health,info,metrics,prometheus
+  endpoint:
+    health:
+      show-details: when-authorized
+      status:
+        http-mapping:
+          DEGRADED: 200
+
+logging:
+  pattern:
+    level: "%5p [${spring.application.name:},%X{requestId:-}]"
 
 springdoc:
   api-docs:
@@ -56,6 +76,10 @@ notification:
     admin-password: ${ADMIN_PASSWORD:}
     jwt-secret: ${JWT_SECRET:}
     jwt-ttl: ${JWT_TTL:12h}
+    api-key-last-used-debounce: ${API_KEY_LAST_USED_DEBOUNCE:1m}
+    jwt-status-cache-ttl: ${JWT_STATUS_CACHE_TTL:30s}
+  cors:
+    allowed-origins: ${ALLOWED_ORIGINS:}
   email:
     enabled: ${NOTIFICATION_EMAIL_ENABLED:true}
     from: ${MAIL_FROM:}
@@ -87,6 +111,25 @@ notification:
     initial-backoff: ${NOTIFICATION_QUEUE_INITIAL_BACKOFF:30s}
     max-backoff: ${NOTIFICATION_QUEUE_MAX_BACKOFF:15m}
     processing-timeout: ${NOTIFICATION_QUEUE_PROCESSING_TIMEOUT:5m}
+  retention:
+    enabled: ${NOTIFICATION_RETENTION_ENABLED:true}
+    cron: ${NOTIFICATION_RETENTION_CRON:0 0 3 * * *}
+    payload-days: ${NOTIFICATION_RETENTION_PAYLOAD_DAYS:7}
+    log-days: ${NOTIFICATION_RETENTION_LOG_DAYS:90}
+    batch-size: ${NOTIFICATION_RETENTION_BATCH_SIZE:500}
+    max-batches-per-run: ${NOTIFICATION_RETENTION_MAX_BATCHES_PER_RUN:20}
+  circuit-breaker:
+    enabled: ${NOTIFICATION_CIRCUIT_BREAKER_ENABLED:true}
+    failure-threshold: ${NOTIFICATION_CIRCUIT_BREAKER_FAILURE_THRESHOLD:5}
+    open-duration: ${NOTIFICATION_CIRCUIT_BREAKER_OPEN_DURATION:30s}
+    half-open-max-calls: ${NOTIFICATION_CIRCUIT_BREAKER_HALF_OPEN_MAX_CALLS:1}
+  webhook:
+    enabled: ${NOTIFICATION_WEBHOOK_ENABLED:true}
+    connect-timeout: ${NOTIFICATION_WEBHOOK_CONNECT_TIMEOUT:3s}
+    read-timeout: ${NOTIFICATION_WEBHOOK_READ_TIMEOUT:5s}
+    max-attempts: ${NOTIFICATION_WEBHOOK_MAX_ATTEMPTS:3}
+    retry-delay: ${NOTIFICATION_WEBHOOK_RETRY_DELAY:1s}
+    allow-private-addresses: ${NOTIFICATION_WEBHOOK_ALLOW_PRIVATE_ADDRESSES:false}
   rate-limit:
     enabled: ${NOTIFICATION_RATE_LIMIT_ENABLED:true}
     api-requests-per-minute: ${NOTIFICATION_RATE_LIMIT_API_RPM:120}

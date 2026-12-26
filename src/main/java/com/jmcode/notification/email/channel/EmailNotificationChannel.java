@@ -13,12 +13,17 @@ import com.jmcode.notification.channel.NotificationRequest;
 import com.jmcode.notification.channel.NotificationResult;
 import com.jmcode.notification.config.NotificationProperties;
 import jakarta.mail.MessagingException;
+import jakarta.mail.internet.AddressException;
 import jakarta.mail.internet.InternetAddress;
 import jakarta.mail.internet.MimeMessage;
 import jakarta.mail.util.ByteArrayDataSource;
+import jakarta.persistence.EntityNotFoundException;
 import lombok.RequiredArgsConstructor;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.mail.MailAuthenticationException;
+import org.springframework.mail.MailParseException;
+import org.springframework.mail.MailPreparationException;
 import org.springframework.mail.javamail.JavaMailSender;
 import org.springframework.mail.javamail.MimeMessageHelper;
 import org.springframework.security.access.AccessDeniedException;
@@ -65,7 +70,7 @@ public class EmailNotificationChannel implements NotificationChannel {
             // Un clientCode de otra empresa es un 403, no un fallo del proveedor: se propaga.
             throw ex;
         } catch (RuntimeException ex) {
-            return NotificationResult.failed(supports(), request.to(), ex.getMessage());
+            return NotificationResult.permanentFailure(supports(), request.to(), ex.getMessage());
         }
 
         try {
@@ -78,8 +83,10 @@ public class EmailNotificationChannel implements NotificationChannel {
                     request.to(), account.getClientCode(), request.templateName(), request.attachments().size());
             return NotificationResult.sent(supports(), request.to(), providerMessageId(mimeMessage, account));
         } catch (Exception ex) {
-            log.error("Failed to send email to {} clientCode={}", request.to(), account.getClientCode(), ex);
-            return NotificationResult.failed(supports(), request.to(), ex.getMessage());
+            boolean retryable = isRetryable(ex);
+            log.error("Failed to send email to {} clientCode={} retryable={}",
+                    request.to(), account.getClientCode(), retryable, ex);
+            return NotificationResult.failed(supports(), request.to(), ex.getMessage(), retryable);
         }
     }
 
@@ -150,6 +157,22 @@ public class EmailNotificationChannel implements NotificationChannel {
             // sin Message-ID: se usa el identificador sintético de abajo
         }
         return "email-" + account.getClientCode() + "-" + System.currentTimeMillis();
+    }
+
+    private static boolean isRetryable(Throwable ex) {
+        Throwable current = ex;
+        while (current != null) {
+            if (current instanceof EntityNotFoundException
+                    || current instanceof IllegalArgumentException
+                    || current instanceof AddressException
+                    || current instanceof MailParseException
+                    || current instanceof MailPreparationException
+                    || current instanceof MailAuthenticationException) {
+                return false;
+            }
+            current = current.getCause();
+        }
+        return true;
     }
 
     private record RenderedEmail(String subject, String body, boolean html) {

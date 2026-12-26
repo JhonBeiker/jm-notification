@@ -72,7 +72,7 @@ public class NotificationController {
             @Valid @RequestBody NotificationRequestDto request
     ) {
         if (async) {
-            NotificationLog queued = queueService.enqueue(request.toDomain(), idempotencyKey);
+            NotificationLog queued = queueService.enqueue(request.toDomain(), idempotencyKey, request.callbackUrl());
             return NotificationResponseDto.from(queued);
         }
         return NotificationResponseDto.from(notificationService.send(request, idempotencyKey));
@@ -121,12 +121,12 @@ public class NotificationController {
 
     private NotificationResponseDto enqueueSafe(NotificationRequestDto dto) {
         try {
-            NotificationLog queued = queueService.enqueue(dto.toDomain());
+            NotificationLog queued = queueService.enqueue(dto.toDomain(), null, dto.callbackUrl());
             return NotificationResponseDto.from(
                     NotificationResult.queued(queued.getChannel(), queued.getRecipient()),
                     queued.getId()
             );
-        } catch (ChannelNotFoundException ex) {
+        } catch (ChannelNotFoundException | IllegalArgumentException ex) {
             return NotificationResponseDto.from(NotificationResult.failed(dto.channel(), dto.to(), ex.getMessage()));
         }
     }

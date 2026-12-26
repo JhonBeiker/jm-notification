@@ -93,6 +93,13 @@ public class NotificationLog {
     @Column(name = "payload_json", columnDefinition = "TEXT")
     private String payloadJson;
 
+    @Column(name = "callback_url", length = 512)
+    private String callbackUrl;
+
+    /** Secreto HMAC-SHA256 cifrado en reposo (heredado del ApiClient). */
+    @Column(name = "callback_secret", length = 512)
+    private String callbackSecret;
+
     @Column(name = "attempts", nullable = false)
     @ColumnDefault("0")
     private int attempts = 0;

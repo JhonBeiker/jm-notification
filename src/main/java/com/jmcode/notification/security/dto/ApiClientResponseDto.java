@@ -12,6 +12,8 @@ public record ApiClientResponseDto(
         String contactEmail,
         String apiKeyPrefix,
         boolean active,
+        String webhookUrl,
+        boolean hasWebhookSecret,
         Instant lastUsedAt,
         Instant createdAt,
         Instant updatedAt
@@ -25,6 +27,8 @@ public record ApiClientResponseDto(
                 client.getContactEmail(),
                 client.getApiKeyPrefix(),
                 client.isActive(),
+                client.getWebhookUrl(),
+                client.getWebhookSecret() != null && !client.getWebhookSecret().isBlank(),
                 client.getLastUsedAt(),
                 client.getCreatedAt(),
                 client.getUpdatedAt());

@@ -44,8 +44,27 @@ public record NotificationRequestDto(
         Map<@Size(max = 64) String, @Size(max = 10_000) String> variables,
 
         @Size(max = 10, message = "at most 10 attachments are allowed")
-        List<@Valid Attachment> attachments
+        List<@Valid Attachment> attachments,
+
+        @Size(max = 512)
+        @Schema(description = "URL pública opcional para recibir callback firmado HMAC-SHA256 al completarse un envío asíncrono (?async=true)",
+                example = "https://api.cliente.com/webhooks/notifications")
+        String callbackUrl
 ) {
+
+    public NotificationRequestDto(
+            ChannelType channel,
+            String to,
+            String subject,
+            String message,
+            String clientCode,
+            Map<String, String> metadata,
+            String templateName,
+            Map<String, String> variables,
+            List<Attachment> attachments
+    ) {
+        this(channel, to, subject, message, clientCode, metadata, templateName, variables, attachments, null);
+    }
 
     public NotificationRequest toDomain() {
         return new NotificationRequest(channel, to, subject, message, clientCode,
